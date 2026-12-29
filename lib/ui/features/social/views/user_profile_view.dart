@@ -330,7 +330,12 @@ class _UserProfileViewState extends State<UserProfileView> {
                 fit: StackFit.expand,
                 children: [
                   drink.imageBytes != null
-                      ? Image.memory(drink.imageBytes!, fit: BoxFit.cover)
+                      ? Image.memory(
+                          drink.imageBytes!,
+                          fit: BoxFit.cover,
+                          cacheWidth: 480,
+                          gaplessPlayback: true,
+                        )
                       : Container(color: AppTheme.surfaceColor, child: const Icon(Icons.sports_bar, size: 40, color: AppTheme.textSecondary)),
                   Positioned(
                     top: 8,

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../social_view_model.dart';
@@ -14,6 +15,7 @@ class FriendsView extends StatefulWidget {
 class _FriendsViewState extends State<FriendsView> with SingleTickerProviderStateMixin {
   late TabController _tabController;
   final TextEditingController _searchController = TextEditingController();
+  Timer? _searchDebounce;
 
   @override
   void initState() {
@@ -23,6 +25,7 @@ class _FriendsViewState extends State<FriendsView> with SingleTickerProviderStat
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _tabController.dispose();
     _searchController.dispose();
     super.dispose();
@@ -203,6 +206,7 @@ class _FriendsViewState extends State<FriendsView> with SingleTickerProviderStat
                   ? IconButton(
                       icon: const Icon(Icons.clear),
                       onPressed: () {
+                        _searchDebounce?.cancel();
                         _searchController.clear();
                         socialVm.clearSearch();
                       },
@@ -210,8 +214,13 @@ class _FriendsViewState extends State<FriendsView> with SingleTickerProviderStat
                   : null,
             ),
             onChanged: (val) {
+              _searchDebounce?.cancel();
               if (val.trim().length >= 2) {
-                socialVm.searchUsers(val);
+                _searchDebounce = Timer(const Duration(milliseconds: 350), () {
+                  if (mounted) {
+                    socialVm.searchUsers(val);
+                  }
+                });
               } else {
                 socialVm.clearSearch();
               }

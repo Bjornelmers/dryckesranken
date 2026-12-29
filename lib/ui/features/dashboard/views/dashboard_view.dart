@@ -252,7 +252,24 @@ class DashboardView extends StatelessWidget {
               ),
 
               // Drink Grid List
-              if (viewModel.drinks.isEmpty)
+              if (viewModel.isDrinksLoading && viewModel.allDrinks.isEmpty)
+                const SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        CircularProgressIndicator(color: AppTheme.accentGold),
+                        SizedBox(height: 16),
+                        Text(
+                          'Hämtar dina drycker…',
+                          style: TextStyle(color: AppTheme.textSecondary),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              else if (viewModel.drinks.isEmpty)
                 SliverFillRemaining(
                   hasScrollBody: false,
                   child: _buildEmptyState(context, viewModel),
@@ -595,6 +612,8 @@ class DashboardView extends StatelessWidget {
                           drink.imageBytes!,
                           fit: BoxFit.cover,
                           width: double.infinity,
+                          cacheWidth: 480,
+                          gaplessPlayback: true,
                         )
                       : Container(
                           color: AppTheme.surfaceColor,

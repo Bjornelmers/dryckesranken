@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -11,6 +12,8 @@ class AppViewModel extends ChangeNotifier {
   final GeminiService _geminiService;
 
   List<DrinkModel> _drinks = [];
+  bool _isInitializing = true;
+  bool _isDrinksLoading = false;
   bool _isLoading = false;
   String? _apiKey;
   String _searchQuery = '';
@@ -21,12 +24,25 @@ class AppViewModel extends ChangeNotifier {
   bool _useOfflineMode = false;
   bool _skippedApiKeySetup = false;
 
+  StreamSubscription<User?>? _authSubscription;
+  bool _hasHandledInitialAuth = false;
+  String? _lastLoadedUserId;
+
+  // Cached derived values to avoid recomputing on every widget build
+  List<DrinkModel>? _cachedFilteredDrinks;
+  double? _cachedAverageRating;
+  String? _cachedFavoriteType;
+  String? _cachedFavoriteCountry;
+  List<String>? _cachedAvailableCountries;
+
   AppViewModel(
     this._storageService,
     this._geminiService,
   );
 
   // Getters
+  bool get isInitializing => _isInitializing;
+  bool get isDrinksLoading => _isDrinksLoading;
   bool get isLoading => _isLoading;
   String? get apiKey => _apiKey;
   bool get hasApiKey => _apiKey != null && _apiKey!.isNotEmpty;
@@ -40,6 +56,18 @@ class AppViewModel extends ChangeNotifier {
   bool get useOfflineMode => _useOfflineMode;
   bool get skippedApiKeySetup => _skippedApiKeySetup;
 
+  void _invalidateFilterCache() {
+    _cachedFilteredDrinks = null;
+    _cachedAverageRating = null;
+    _cachedFavoriteType = null;
+    _cachedFavoriteCountry = null;
+  }
+
+  void _invalidateDrinksCache() {
+    _cachedAvailableCountries = null;
+    _invalidateFilterCache();
+  }
+
   void setOfflineMode(bool val) {
     _useOfflineMode = val;
     notifyListeners();
@@ -51,56 +79,72 @@ class AppViewModel extends ChangeNotifier {
   }
 
   Future<void> init() async {
-    _isLoading = true;
+    _isInitializing = true;
     notifyListeners();
 
     await _storageService.init();
     _apiKey = _storageService.getApiKey();
 
-    // Listen to Auth State changes reactively
-    FirebaseAuth.instance.authStateChanges().listen((User? user) async {
+    // Listen to Auth State changes reactively (single source of truth, avoids double loads)
+    _authSubscription = FirebaseAuth.instance.authStateChanges().listen((User? user) async {
+      if (_hasHandledInitialAuth && user?.uid == _lastLoadedUserId) {
+        return;
+      }
+      _hasHandledInitialAuth = true;
+      _lastLoadedUserId = user?.uid;
       _currentUser = user;
-      _isLoading = true;
-      notifyListeners();
 
       if (user != null) {
-        // Sync API Key from Cloud if local is empty
+        // Start fetching drinks in parallel while checking API key
+        final drinksFuture = _loadDrinks();
+
         if (_apiKey == null || _apiKey!.isEmpty) {
           final cloudKey = await _storageService.getApiKeyFromCloud(user.uid);
           if (cloudKey != null && cloudKey.isNotEmpty) {
             await _storageService.saveApiKey(cloudKey);
             _apiKey = cloudKey;
           }
+          _isInitializing = false;
+          _isDrinksLoading = true;
+          notifyListeners();
         } else {
-          // If we have a local key, upload it to the cloud in case the cloud key is empty
-          final cloudKey = await _storageService.getApiKeyFromCloud(user.uid);
-          if (cloudKey == null || cloudKey.isEmpty) {
-            await _storageService.saveApiKeyToCloud(user.uid, _apiKey!);
-          }
+          // Local key exists: unblock UI immediately and sync cloud key quietly
+          _isInitializing = false;
+          _isDrinksLoading = true;
+          notifyListeners();
+          _syncLocalApiKeyToCloudIfMissing(user.uid, _apiKey!);
         }
+
+        await drinksFuture;
+        _isDrinksLoading = false;
+        notifyListeners();
+      } else {
+        _isInitializing = false;
+        _isDrinksLoading = true;
+        notifyListeners();
+
+        await _loadDrinks();
+        _isDrinksLoading = false;
+        notifyListeners();
       }
-
-      await _loadDrinks();
-
-      _isLoading = false;
-      notifyListeners();
     });
+  }
 
-    // Run first manual load in case auth state listener hasn't fired yet
-    _currentUser = FirebaseAuth.instance.currentUser;
-    if (_currentUser != null) {
-      if (_apiKey == null || _apiKey!.isEmpty) {
-        final cloudKey = await _storageService.getApiKeyFromCloud(_currentUser!.uid);
-        if (cloudKey != null && cloudKey.isNotEmpty) {
-          await _storageService.saveApiKey(cloudKey);
-          _apiKey = cloudKey;
-        }
+  Future<void> _syncLocalApiKeyToCloudIfMissing(String uid, String localKey) async {
+    try {
+      final cloudKey = await _storageService.getApiKeyFromCloud(uid);
+      if (cloudKey == null || cloudKey.isEmpty) {
+        await _storageService.saveApiKeyToCloud(uid, localKey);
       }
+    } catch (e) {
+      print('Error syncing local API key to cloud: $e');
     }
-    await _loadDrinks();
+  }
 
-    _isLoading = false;
-    notifyListeners();
+  @override
+  void dispose() {
+    _authSubscription?.cancel();
+    super.dispose();
   }
 
   // Load drinks either from Cloud (if logged in) or Local Hive (if logged out)
@@ -114,54 +158,83 @@ class AppViewModel extends ChangeNotifier {
     } catch (e) {
       print('Error loading drinks in ViewModel: $e');
       _drinks = [];
+    } finally {
+      _invalidateDrinksCache();
     }
   }
 
-  // Get list of drinks based on active search and filter
+  // Get list of drinks based on active search and filter (memoized)
   List<DrinkModel> get drinks {
-    return _drinks.where((drink) {
+    if (_cachedFilteredDrinks != null) {
+      return _cachedFilteredDrinks!;
+    }
+
+    final query = _searchQuery.toLowerCase();
+    final selectedType = _selectedTypeFilter.trim().toLowerCase();
+    final selectedCountry = _selectedCountryFilter.trim().toLowerCase();
+    final DateTime? rangeStart = _selectedDateRangeFilter != null
+        ? DateTime(
+            _selectedDateRangeFilter!.start.year,
+            _selectedDateRangeFilter!.start.month,
+            _selectedDateRangeFilter!.start.day,
+          ).subtract(const Duration(seconds: 1))
+        : null;
+    final DateTime? rangeEnd = _selectedDateRangeFilter != null
+        ? DateTime(
+            _selectedDateRangeFilter!.end.year,
+            _selectedDateRangeFilter!.end.month,
+            _selectedDateRangeFilter!.end.day,
+            23,
+            59,
+            59,
+          ).add(const Duration(seconds: 1))
+        : null;
+
+    _cachedFilteredDrinks = _drinks.where((drink) {
       // 1. Apply Search Query
-      final matchesSearch = drink.name.toLowerCase().contains(_searchQuery.toLowerCase()) ||
-          drink.brand.toLowerCase().contains(_searchQuery.toLowerCase()) ||
-          drink.comment.toLowerCase().contains(_searchQuery.toLowerCase());
+      final matchesSearch = query.isEmpty ||
+          drink.name.toLowerCase().contains(query) ||
+          drink.brand.toLowerCase().contains(query) ||
+          drink.comment.toLowerCase().contains(query);
 
       // 2. Apply Type/Category Filter
       final matchesType = _selectedTypeFilter == 'Alla' ||
-          (drink.mainCategory != null && drink.mainCategory!.trim().toLowerCase() == _selectedTypeFilter.trim().toLowerCase());
+          (drink.mainCategory != null && drink.mainCategory!.trim().toLowerCase() == selectedType);
 
       // 3. Apply Date Range Filter
       bool matchesDate = true;
-      if (_selectedDateRangeFilter != null) {
-        final start = DateTime(_selectedDateRangeFilter!.start.year, _selectedDateRangeFilter!.start.month, _selectedDateRangeFilter!.start.day);
-        final end = DateTime(_selectedDateRangeFilter!.end.year, _selectedDateRangeFilter!.end.month, _selectedDateRangeFilter!.end.day, 23, 59, 59);
-        matchesDate = drink.createdAt.isAfter(start.subtract(const Duration(seconds: 1))) &&
-                      drink.createdAt.isBefore(end.add(const Duration(seconds: 1)));
+      if (rangeStart != null && rangeEnd != null) {
+        matchesDate = drink.createdAt.isAfter(rangeStart) && drink.createdAt.isBefore(rangeEnd);
       }
 
       // 4. Apply Country Filter
       final matchesCountry = _selectedCountryFilter == 'Alla länder' ||
-          (drink.country != null && drink.country!.trim().toLowerCase() == _selectedCountryFilter.trim().toLowerCase());
+          (drink.country != null && drink.country!.trim().toLowerCase() == selectedCountry);
 
       return matchesSearch && matchesType && matchesDate && matchesCountry;
     }).toList();
+
+    return _cachedFilteredDrinks!;
   }
 
   // Raw original drinks list
   List<DrinkModel> get allDrinks => _drinks;
 
-  // Statistics calculation based on filtered list
+  // Statistics calculation based on filtered list (memoized)
   int get totalDrinks => drinks.length;
 
   double get averageRating {
+    if (_cachedAverageRating != null) return _cachedAverageRating!;
     final filtered = drinks;
-    if (filtered.isEmpty) return 0.0;
+    if (filtered.isEmpty) return _cachedAverageRating = 0.0;
     final total = filtered.fold<double>(0.0, (sum, drink) => sum + drink.rating);
-    return double.parse((total / filtered.length).toStringAsFixed(1));
+    return _cachedAverageRating = double.parse((total / filtered.length).toStringAsFixed(1));
   }
 
   String get favoriteType {
+    if (_cachedFavoriteType != null) return _cachedFavoriteType!;
     final filtered = drinks;
-    if (filtered.isEmpty) return 'Ingen';
+    if (filtered.isEmpty) return _cachedFavoriteType = 'Ingen';
     
     // Group drinks by tag and calculate average rating for each tag
     final Map<String, List<double>> tagRatings = {};
@@ -183,12 +256,13 @@ class AppViewModel extends ChangeNotifier {
       }
     });
 
-    return bestType;
+    return _cachedFavoriteType = bestType;
   }
 
   String get favoriteCountry {
+    if (_cachedFavoriteCountry != null) return _cachedFavoriteCountry!;
     final filtered = drinks;
-    if (filtered.isEmpty) return 'Ingen';
+    if (filtered.isEmpty) return _cachedFavoriteCountry = 'Ingen';
 
     final Map<String, List<double>> countryRatings = {};
     for (var drink in filtered) {
@@ -198,7 +272,7 @@ class AppViewModel extends ChangeNotifier {
       }
     }
 
-    if (countryRatings.isEmpty) return 'Ingen';
+    if (countryRatings.isEmpty) return _cachedFavoriteCountry = 'Ingen';
 
     String bestCountry = 'Ingen';
     double bestAverage = 0.0;
@@ -211,7 +285,7 @@ class AppViewModel extends ChangeNotifier {
       }
     });
 
-    return bestCountry;
+    return _cachedFavoriteCountry = bestCountry;
   }
 
   List<String> get availableCategories {
@@ -219,35 +293,43 @@ class AppViewModel extends ChangeNotifier {
   }
 
   List<String> get availableCountries {
+    if (_cachedAvailableCountries != null) return _cachedAvailableCountries!;
     final countries = <String>{};
     for (var drink in _drinks) {
       if (drink.country != null && drink.country!.isNotEmpty) {
         countries.add(drink.country!.trim());
       }
     }
-    final sortedCountries = countries.toList();
-    sortedCountries.sort();
-    return ['Alla länder', ...sortedCountries];
+    final sortedCountries = countries.toList()..sort();
+    return _cachedAvailableCountries = ['Alla länder', ...sortedCountries];
   }
 
   // Actions
   void setSearchQuery(String query) {
+    if (_searchQuery == query) return;
     _searchQuery = query;
+    _invalidateFilterCache();
     notifyListeners();
   }
 
   void setSelectedTypeFilter(String filter) {
+    if (_selectedTypeFilter == filter) return;
     _selectedTypeFilter = filter;
+    _invalidateFilterCache();
     notifyListeners();
   }
 
   void setSelectedDateRangeFilter(DateTimeRange? range) {
+    if (_selectedDateRangeFilter == range) return;
     _selectedDateRangeFilter = range;
+    _invalidateFilterCache();
     notifyListeners();
   }
 
   void setSelectedCountryFilter(String filter) {
+    if (_selectedCountryFilter == filter) return;
     _selectedCountryFilter = filter;
+    _invalidateFilterCache();
     notifyListeners();
   }
 
@@ -349,34 +431,32 @@ class AppViewModel extends ChangeNotifier {
   }
 
   Future<void> addDrink(DrinkModel drink) async {
-    _isLoading = true;
-    notifyListeners();
-
     if (isLoggedIn) {
       await _storageService.saveDrinkToCloud(_currentUser!.uid, drink);
     } else {
       await _storageService.saveDrink(drink);
     }
-    
-    await _loadDrinks();
 
-    _isLoading = false;
+    final existingIndex = _drinks.indexWhere((d) => d.id == drink.id);
+    if (existingIndex != -1) {
+      _drinks[existingIndex] = drink;
+    } else {
+      _drinks.insert(0, drink);
+    }
+    _drinks.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    _invalidateDrinksCache();
     notifyListeners();
   }
 
   Future<void> deleteDrink(String id) async {
-    _isLoading = true;
-    notifyListeners();
-
     if (isLoggedIn) {
       await _storageService.deleteDrinkFromCloud(_currentUser!.uid, id);
     } else {
       await _storageService.deleteDrink(id);
     }
 
-    await _loadDrinks();
-
-    _isLoading = false;
+    _drinks.removeWhere((d) => d.id == id);
+    _invalidateDrinksCache();
     notifyListeners();
   }
 
@@ -396,6 +476,7 @@ class AppViewModel extends ChangeNotifier {
     }
     
     _drinks = [];
+    _invalidateDrinksCache();
 
     _isLoading = false;
     notifyListeners();

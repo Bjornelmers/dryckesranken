@@ -14,18 +14,18 @@ import 'ui/features/social/social_view_model.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  
+
   await Firebase.initializeApp(
     options: DefaultFirebaseOptions.currentPlatform,
   );
-  
+
   final storageService = StorageService();
   final geminiService = GeminiService();
-  
+
   final viewModel = AppViewModel(storageService, geminiService);
-  
-  // Initialize Hive and settings
-  await viewModel.init();
+
+  // Start local Hive + auth/cloud initialization without blocking first paint
+  viewModel.init();
 
   runApp(
     MultiProvider(
@@ -59,33 +59,53 @@ class AppHomeSelector extends StatelessWidget {
   Widget build(BuildContext context) {
     return Consumer<AppViewModel>(
       builder: (context, viewModel, _) {
-        if (viewModel.isLoading) {
+        if (viewModel.isInitializing) {
           return const Scaffold(
+            backgroundColor: AppTheme.darkBackground,
             body: Center(
-              child: CircularProgressIndicator(color: AppTheme.accentGold),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.sports_bar, color: AppTheme.accentGold, size: 56),
+                  SizedBox(height: 16),
+                  Text(
+                    'DryckesRanken',
+                    style: TextStyle(
+                      fontSize: 24,
+                      fontWeight: FontWeight.w800,
+                      color: AppTheme.textPrimary,
+                    ),
+                  ),
+                  SizedBox(height: 24),
+                  CircularProgressIndicator(color: AppTheme.accentGold),
+                ],
+              ),
             ),
           );
         }
 
-        // Sync social view model with active user context
+        // Sync social view model only when active user context actually changes
         final socialVm = Provider.of<SocialViewModel>(context, listen: false);
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (viewModel.isLoggedIn) {
-            socialVm.updateUserContext(
-              userId: viewModel.currentUser?.uid,
-              userName: viewModel.currentUser?.displayName,
-              userPhoto: viewModel.currentUser?.photoURL,
-              userEmail: viewModel.currentUser?.email,
-            );
-          } else {
-            socialVm.updateUserContext(
-              userId: null,
-              userName: null,
-              userPhoto: null,
-              userEmail: null,
-            );
-          }
-        });
+        final targetUid = viewModel.isLoggedIn ? viewModel.currentUser?.uid : null;
+        if (socialVm.currentUserId != targetUid) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (viewModel.isLoggedIn) {
+              socialVm.updateUserContext(
+                userId: viewModel.currentUser?.uid,
+                userName: viewModel.currentUser?.displayName,
+                userPhoto: viewModel.currentUser?.photoURL,
+                userEmail: viewModel.currentUser?.email,
+              );
+            } else {
+              socialVm.updateUserContext(
+                userId: null,
+                userName: null,
+                userPhoto: null,
+                userEmail: null,
+              );
+            }
+          });
+        }
 
         // Redirect to LoginView if not logged in AND not opted for offline local mode
         if (!viewModel.isLoggedIn && !viewModel.useOfflineMode) {
