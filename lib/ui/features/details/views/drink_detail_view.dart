@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:ranking_app/data/models/drink_matching.dart';
 import 'package:ranking_app/data/models/drink_model.dart';
 import '../../ranking/views/add_drink_view.dart';
 import '../../ranking/views/duplicate_review_view.dart';
@@ -137,13 +138,16 @@ class _DrinkDetailViewState extends State<DrinkDetailView> {
             ? drink.copyWith(imageBytes: displayImageBytes)
             : drink;
         final bool canEdit = !widget.isReadOnly && drinkIndex != -1;
-        final bool hasAlreadyRated = viewModel.allDrinks.any((d) =>
-            d.name.toLowerCase().trim() == drink.name.toLowerCase().trim() &&
-            d.brand.toLowerCase().trim() == drink.brand.toLowerCase().trim());
-        final matchingOwnDrinks = viewModel.allDrinks.where((d) =>
-            d.name.toLowerCase().trim() == drink.name.toLowerCase().trim() &&
-            d.brand.toLowerCase().trim() == drink.brand.toLowerCase().trim());
+        final matchingOwnDrinks = viewModel.allDrinks.where(
+          (d) => DrinkMatching.isMatch(
+            nameA: d.name,
+            brandA: d.brand,
+            nameB: drink.name,
+            brandB: drink.brand,
+          ),
+        );
         final DrinkModel? matchingOwnDrink = matchingOwnDrinks.isNotEmpty ? matchingOwnDrinks.first : null;
+        final bool hasAlreadyRated = matchingOwnDrink != null;
 
         return Scaffold(
           body: CustomScrollView(
@@ -746,7 +750,9 @@ class _DrinkDetailViewState extends State<DrinkDetailView> {
 
                                    // Friends' Ratings Section
                                    Text(
-                                     'Vänners betyg',
+                                     widget.isReadOnly
+                                         ? 'Dina andra vänners betyg'
+                                         : 'Vänners betyg',
                                      style: Theme.of(context).textTheme.titleLarge,
                                    ),
                                    const SizedBox(height: 10),
