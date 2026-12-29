@@ -219,11 +219,11 @@ class SocialViewModel extends ChangeNotifier {
     await _socialService.markAllNotificationsAsRead(_currentUserId!);
   }
 
-  Future<void> notifyFriendsOfRating(DrinkModel drink) async {
-    if (_currentUserId == null) return;
-    await _socialService.notifyFriendsOfDrinkRating(
+  Future<List<Map<String, dynamic>>> notifyFriendsOfRating(DrinkModel drink) async {
+    if (_currentUserId == null) return [];
+    return await _socialService.notifyFriendsOfDrinkRating(
       currentUserId: _currentUserId!,
-      currentUserName: _currentUserName!,
+      currentUserName: _currentUserName ?? 'Användare',
       currentUserPhoto: _currentUserPhoto,
       drink: drink,
     );
@@ -288,11 +288,15 @@ class SocialViewModel extends ChangeNotifier {
 
   // --- Friend Drink Comparisons ---
 
-  Future<List<Map<String, dynamic>>> getFriendsDrinkRatings(String drinkName) async {
+  Future<List<Map<String, dynamic>>> getFriendsDrinkRatings(
+    String drinkName, {
+    String? drinkBrand,
+  }) async {
     if (_currentUserId == null) return [];
     return await _socialService.getFriendsDrinkRatings(
       currentUserId: _currentUserId!,
       drinkName: drinkName,
+      drinkBrand: drinkBrand,
     );
   }
 

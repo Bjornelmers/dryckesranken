@@ -6,8 +6,10 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import 'package:ranking_app/data/models/drink_model.dart';
+import 'package:ranking_app/data/services/social_service.dart';
 import 'package:ranking_app/data/services/web_utils.dart';
 import 'package:ranking_app/ui/core/theme.dart';
+import '../../details/views/drink_detail_view.dart';
 import '../widgets/duplicate_match_card.dart';
 import '../../app_view_model.dart';
 import '../../social/social_view_model.dart';
@@ -572,10 +574,17 @@ class _AddDrinkViewState extends State<AddDrinkView> with SingleTickerProviderSt
         successMessage = '${savedDrink.name} sparades framgångsrikt!';
       }
 
+      final isNewDrinkOrTasting = isExplicitAddTasting ||
+          (!isEditing &&
+              (_matchedDrinks.isEmpty ||
+                  _selectedMatch == null ||
+                  _duplicateAction != DuplicateSaveAction.replaceLatest));
+
+      List<Map<String, dynamic>> friendMatches = [];
       try {
         final socialVm = Provider.of<SocialViewModel>(context, listen: false);
         if (shouldNotifyRating) {
-          await socialVm.notifyFriendsOfRating(savedDrink);
+          friendMatches = await socialVm.notifyFriendsOfRating(savedDrink);
         }
         if (shouldNotifyCompanion) {
           await socialVm.notifyCompanionOfDrink(
@@ -588,13 +597,40 @@ class _AddDrinkViewState extends State<AddDrinkView> with SingleTickerProviderSt
       }
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(successMessage),
-            backgroundColor: AppTheme.ratingGreen,
-          ),
-        );
-        Navigator.pop(context);
+        final navigator = Navigator.of(context);
+        final messenger = ScaffoldMessenger.of(context);
+        navigator.pop();
+
+        if (isNewDrinkOrTasting && friendMatches.isNotEmpty) {
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text(
+                SocialService.buildFriendComparisonSnackText(friendMatches),
+                style: const TextStyle(color: AppTheme.textPrimary),
+              ),
+              backgroundColor: AppTheme.surfaceCardColor,
+              duration: const Duration(seconds: 6),
+              action: SnackBarAction(
+                label: 'Se betyg',
+                textColor: AppTheme.accentGold,
+                onPressed: () {
+                  navigator.push(
+                    MaterialPageRoute(
+                      builder: (_) => DrinkDetailView(drinkId: savedDrink.id),
+                    ),
+                  );
+                },
+              ),
+            ),
+          );
+        } else {
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text(successMessage),
+              backgroundColor: AppTheme.ratingGreen,
+            ),
+          );
+        }
       }
     } catch (e) {
       if (mounted) {

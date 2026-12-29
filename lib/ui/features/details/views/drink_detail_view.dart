@@ -749,7 +749,10 @@ class _DrinkDetailViewState extends State<DrinkDetailView> {
                                    ),
                                    const SizedBox(height: 10),
                                    FutureBuilder<List<Map<String, dynamic>>>(
-                                     future: socialVm.getFriendsDrinkRatings(drink.name),
+                                     future: socialVm.getFriendsDrinkRatings(
+                                       drink.name,
+                                       drinkBrand: drink.brand,
+                                     ),
                                      builder: (context, snapshot) {
                                        if (snapshot.connectionState == ConnectionState.waiting) {
                                          return const Center(child: CircularProgressIndicator(color: AppTheme.accentGold));

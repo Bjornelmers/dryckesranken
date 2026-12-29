@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ranking_app/data/models/drink_matching.dart';
 import 'package:ranking_app/data/models/drink_model.dart';
+import 'package:ranking_app/data/services/social_service.dart';
 
 void main() {
   group('DrinkModel tastings', () {
@@ -192,6 +193,67 @@ void main() {
       final dismissed = {DrinkMatching.pairKey('1', '2')};
       final groups = DrinkMatching.findDuplicateGroups([a, b], dismissedPairs: dismissed);
       expect(groups, isEmpty);
+    });
+  });
+
+  group('Social friend rating comparison helpers', () {
+    final drink = DrinkModel(
+      id: 'd1',
+      name: 'Norrlands Guld',
+      brand: 'Spendrups',
+      type: 'Lager',
+      abv: 5.3,
+      rating: 8.0,
+      comment: 'God!',
+      scannedDescription: '',
+      createdAt: DateTime(2026, 1, 1),
+    );
+
+    test('personalizes notification when friend already rated the drink', () {
+      final copy = SocialService.buildFriendRatingNotificationContent(
+        raterName: 'Kalle',
+        drink: drink,
+        friendExistingRating: 6.5,
+      );
+
+      expect(copy.title, 'Kalle rankade också Norrlands Guld');
+      expect(copy.message, 'Kalle gav Norrlands Guld 8.0/10 ⭐ (ditt betyg: 6.5)');
+    });
+
+    test('uses standard notification when friend has not rated the drink', () {
+      final copy = SocialService.buildFriendRatingNotificationContent(
+        raterName: 'Kalle',
+        drink: drink,
+      );
+
+      expect(copy.title, 'Ny rankning från Kalle');
+      expect(copy.message, 'Kalle gav Norrlands Guld betyget 8.0/10 ⭐');
+    });
+
+    test('formats SnackBar summary for 1, 2, and 3+ friends', () {
+      expect(
+        SocialService.buildFriendComparisonSnackText([
+          {'friendName': 'Johan', 'rating': 8.5},
+        ]),
+        'Sparad! 🍻 Johan (8.5) har också rankat denna.',
+      );
+
+      expect(
+        SocialService.buildFriendComparisonSnackText([
+          {'friendName': 'Johan', 'rating': 8.5},
+          {'friendName': 'Sara', 'rating': 6.0},
+        ]),
+        'Sparad! 🍻 Johan (8.5) och Sara (6.0) har också rankat denna.',
+      );
+
+      expect(
+        SocialService.buildFriendComparisonSnackText([
+          {'friendName': 'Johan', 'rating': 8.5},
+          {'friendName': 'Sara', 'rating': 6.0},
+          {'friendName': 'Erik', 'rating': 7.5},
+        ]),
+        'Sparad! 🍻 Johan (8.5) och 2 andra vänner har också rankat denna.',
+      );
     });
   });
 }

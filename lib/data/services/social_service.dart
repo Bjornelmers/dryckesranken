@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import '../models/drink_matching.dart';
 import '../models/drink_model.dart';
 
 class SocialService {
@@ -382,8 +383,50 @@ class SocialService {
     });
   }
 
-  // Notify friends when user rates a drink
-  Future<void> notifyFriendsOfDrinkRating({
+  /// Builds notification title and message when a user rates a drink.
+  /// Personalizes the copy if the recipient friend has already rated it.
+  static ({String title, String message}) buildFriendRatingNotificationContent({
+    required String raterName,
+    required DrinkModel drink,
+    double? friendExistingRating,
+  }) {
+    final scoreText = drink.rating.toStringAsFixed(1);
+    if (friendExistingRating != null) {
+      return (
+        title: '$raterName rankade också ${drink.name}',
+        message:
+            '$raterName gav ${drink.name} $scoreText/10 ⭐ (ditt betyg: ${friendExistingRating.toStringAsFixed(1)})',
+      );
+    }
+    return (
+      title: 'Ny rankning från $raterName',
+      message: '$raterName gav ${drink.name} betyget $scoreText/10 ⭐',
+    );
+  }
+
+  /// Formats the in-app feedback message shown right after saving a drink
+  /// when one or more friends have already rated the same drink.
+  static String buildFriendComparisonSnackText(
+    List<Map<String, dynamic>> friendMatches,
+  ) {
+    if (friendMatches.isEmpty) return '';
+    String formatOne(Map<String, dynamic> m) {
+      final name = m['friendName'] as String? ?? 'En vän';
+      final score = (m['rating'] as num? ?? 5.0).toDouble().toStringAsFixed(1);
+      return '$name ($score)';
+    }
+
+    if (friendMatches.length == 1) {
+      return 'Sparad! 🍻 ${formatOne(friendMatches.first)} har också rankat denna.';
+    }
+    if (friendMatches.length == 2) {
+      return 'Sparad! 🍻 ${formatOne(friendMatches[0])} och ${formatOne(friendMatches[1])} har också rankat denna.';
+    }
+    return 'Sparad! 🍻 ${formatOne(friendMatches.first)} och ${friendMatches.length - 1} andra vänner har också rankat denna.';
+  }
+
+  // Notify friends when user rates a drink and return friends who also rated it.
+  Future<List<Map<String, dynamic>>> notifyFriendsOfDrinkRating({
     required String currentUserId,
     required String currentUserName,
     required String? currentUserPhoto,
@@ -396,24 +439,64 @@ class SocialService {
           .collection('friends')
           .get();
 
-      for (var doc in friendsSnap.docs) {
-        final friendId = doc.id;
-        await _createNotification(
-          toUserId: friendId,
-          type: 'friend_ranked',
-          title: 'Ny rankning från $currentUserName',
-          message: '$currentUserName gav ${drink.name} betyget ${drink.rating}/10 ⭐',
-          fromUserId: currentUserId,
-          fromUserName: currentUserName,
-          fromUserPhoto: currentUserPhoto,
-          drinkId: drink.id,
-          drinkName: drink.name,
-          drinkBrand: drink.brand,
-          drinkType: drink.type,
-        );
-      }
+      if (friendsSnap.docs.isEmpty) return [];
+
+      final perFriendMatches = await Future.wait(
+        friendsSnap.docs.map((doc) async {
+          final friendId = doc.id;
+          if (friendId == currentUserId) return null;
+
+          final friendName = doc.data()['displayName'] as String? ?? 'Vän';
+          final friendPhoto = doc.data()['photoURL'] as String?;
+
+          List<Map<String, dynamic>> matches = [];
+          try {
+            matches = await _fetchFriendDrinkMatches(
+              friendId: friendId,
+              friendName: friendName,
+              friendPhoto: friendPhoto,
+              drinkName: drink.name,
+              drinkBrand: drink.brand,
+            );
+          } catch (e) {
+            print('Error checking friend $friendId drink match: $e');
+          }
+
+          final latestFriendMatch = matches.isNotEmpty ? matches.first : null;
+          final friendRating = (latestFriendMatch?['rating'] as num?)?.toDouble();
+
+          final copy = buildFriendRatingNotificationContent(
+            raterName: currentUserName,
+            drink: drink,
+            friendExistingRating: friendRating,
+          );
+
+          try {
+            await _createNotification(
+              toUserId: friendId,
+              type: 'friend_ranked',
+              title: copy.title,
+              message: copy.message,
+              fromUserId: currentUserId,
+              fromUserName: currentUserName,
+              fromUserPhoto: currentUserPhoto,
+              drinkId: drink.id,
+              drinkName: drink.name,
+              drinkBrand: drink.brand,
+              drinkType: drink.type,
+            );
+          } catch (e) {
+            print('Error notifying friend $friendId: $e');
+          }
+
+          return latestFriendMatch;
+        }),
+      );
+
+      return perFriendMatches.whereType<Map<String, dynamic>>().toList();
     } catch (e) {
       print('Error notifying friends of rating: $e');
+      return [];
     }
   }
 
@@ -508,10 +591,10 @@ class SocialService {
   Future<List<Map<String, dynamic>>> getFriendsDrinkRatings({
     required String currentUserId,
     required String drinkName,
+    String? drinkBrand,
   }) async {
     final trimmedName = drinkName.trim();
     if (trimmedName.isEmpty) return [];
-    final cleanName = trimmedName.toLowerCase();
 
     try {
       // 1. Fetch friend IDs
@@ -528,35 +611,18 @@ class SocialService {
           final friendId = friendDoc.id;
           final friendName = friendDoc.data()['displayName'] as String? ?? 'Vän';
           final friendPhoto = friendDoc.data()['photoURL'] as String?;
-          final drinksRef = _firestore
-              .collection('users')
-              .doc(friendId)
-              .collection('drinks');
-
-          // Query both normalized nameLower and exact name (for legacy docs) in parallel
-          final snaps = await Future.wait([
-            drinksRef.where('nameLower', isEqualTo: cleanName).get(),
-            drinksRef.where('name', isEqualTo: trimmedName).get(),
-          ]);
-
-          final seenDocIds = <String>{};
-          final matches = <Map<String, dynamic>>[];
-
-          for (final snap in snaps) {
-            for (final drinkDoc in snap.docs) {
-              if (!seenDocIds.add(drinkDoc.id)) continue;
-              final data = drinkDoc.data();
-              matches.add({
-                'friendId': friendId,
-                'friendName': friendName,
-                'friendPhoto': friendPhoto,
-                'rating': (data['rating'] as num?)?.toDouble() ?? 5.0,
-                'comment': data['comment'] as String? ?? '',
-                'createdAt': data['createdAt'],
-              });
-            }
+          try {
+            return await _fetchFriendDrinkMatches(
+              friendId: friendId,
+              friendName: friendName,
+              friendPhoto: friendPhoto,
+              drinkName: trimmedName,
+              drinkBrand: drinkBrand,
+            );
+          } catch (e) {
+            print('Error fetching matches for friend $friendId: $e');
+            return <Map<String, dynamic>>[];
           }
-          return matches;
         }),
       );
 
@@ -565,5 +631,70 @@ class SocialService {
       print('Error fetching friends drink ratings: $e');
       return [];
     }
+  }
+
+  Future<List<Map<String, dynamic>>> _fetchFriendDrinkMatches({
+    required String friendId,
+    required String friendName,
+    required String? friendPhoto,
+    required String drinkName,
+    String? drinkBrand,
+  }) async {
+    final trimmedName = drinkName.trim();
+    final cleanName = trimmedName.toLowerCase();
+    if (trimmedName.isEmpty) return [];
+
+    final drinksRef = _firestore
+        .collection('users')
+        .doc(friendId)
+        .collection('drinks');
+
+    // Query both normalized nameLower and exact name (for legacy docs) in parallel
+    final snaps = await Future.wait([
+      drinksRef.where('nameLower', isEqualTo: cleanName).get(),
+      drinksRef.where('name', isEqualTo: trimmedName).get(),
+    ]);
+
+    final targetBrand =
+        drinkBrand != null ? DrinkMatching.normalizeBrand(drinkBrand) : '';
+    final seenDocIds = <String>{};
+    final matches = <Map<String, dynamic>>[];
+
+    for (final snap in snaps) {
+      for (final drinkDoc in snap.docs) {
+        if (!seenDocIds.add(drinkDoc.id)) continue;
+        final data = drinkDoc.data();
+        if (data['mergedIntoDrinkId'] != null) continue;
+
+        if (targetBrand.isNotEmpty) {
+          final friendBrand =
+              DrinkMatching.normalizeBrand(data['brand'] as String? ?? '');
+          if (friendBrand.isNotEmpty &&
+              friendBrand != targetBrand &&
+              !friendBrand.contains(targetBrand) &&
+              !targetBrand.contains(friendBrand)) {
+            continue;
+          }
+        }
+
+        matches.add({
+          'friendId': friendId,
+          'friendName': friendName,
+          'friendPhoto': friendPhoto,
+          'rating': (data['rating'] as num?)?.toDouble() ?? 5.0,
+          'comment': data['comment'] as String? ?? '',
+          'createdAt': data['createdAt'],
+        });
+      }
+    }
+
+    matches.sort((a, b) {
+      final da =
+          DateTime.tryParse(a['createdAt']?.toString() ?? '') ?? DateTime(1970);
+      final db =
+          DateTime.tryParse(b['createdAt']?.toString() ?? '') ?? DateTime(1970);
+      return db.compareTo(da);
+    });
+    return matches;
   }
 }
