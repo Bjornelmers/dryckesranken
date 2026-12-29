@@ -40,9 +40,11 @@ class _DrinkDetailViewState extends State<DrinkDetailView> {
   void initState() {
     super.initState();
     if (widget.initialDrink == null) {
-      // Check if we already have it in local viewmodel, if not, load it
+      // Check if we already have it in local viewmodel (own drinks), otherwise load from cloud
       final appVm = Provider.of<AppViewModel>(context, listen: false);
-      final localMatch = appVm.allDrinks.where((d) => d.id == widget.drinkId);
+      final localMatch = widget.isReadOnly
+          ? const Iterable<DrinkModel>.empty()
+          : appVm.allDrinks.where((d) => d.id == widget.drinkId);
       if (localMatch.isEmpty) {
         _loadDrink();
       } else {
@@ -760,12 +762,19 @@ class _DrinkDetailViewState extends State<DrinkDetailView> {
                                        final ratings = snapshot.data ?? [];
                                        final filteredRatings = ratings.where((item) {
                                          final name = item['friendName'] as String? ?? '';
+                                         final friendId = item['friendId'] as String?;
                                          // Exclude friend whose profile we are looking at
-                                         if (widget.isReadOnly && name.toLowerCase() == widget.friendName?.toLowerCase()) {
-                                           return false;
+                                         if (widget.isReadOnly) {
+                                           if (widget.friendUserId != null && friendId != null) {
+                                             if (friendId == widget.friendUserId) return false;
+                                           } else if (name.toLowerCase() == widget.friendName?.toLowerCase()) {
+                                             return false;
+                                           }
                                          }
                                          // Exclude current user (us)
-                                         if (name.toLowerCase() == socialVm.currentUserName?.toLowerCase()) {
+                                         if (socialVm.currentUserId != null && friendId != null) {
+                                           if (friendId == socialVm.currentUserId) return false;
+                                         } else if (name.toLowerCase() == socialVm.currentUserName?.toLowerCase()) {
                                            return false;
                                          }
                                          return true;
@@ -795,55 +804,102 @@ class _DrinkDetailViewState extends State<DrinkDetailView> {
 
                                        return Column(
                                          children: filteredRatings.map((item) {
+                                           final fId = item['friendId'] as String?;
+                                           final fDrinkId = item['drinkId'] as String?;
                                            final fName = item['friendName'] as String? ?? 'Vän';
                                            final fPhoto = item['friendPhoto'] as String?;
-                                           final score = item['rating'] as double? ?? 5.0;
+                                           final hasPhoto = fPhoto != null && fPhoto.isNotEmpty;
+                                           final score = (item['rating'] as num? ?? 5.0).toDouble();
                                            final comment = item['comment'] as String? ?? '';
+                                           final canOpenFriendDrink = fId != null &&
+                                               fId.isNotEmpty &&
+                                               fDrinkId != null &&
+                                               fDrinkId.isNotEmpty;
 
                                            return Card(
+                                             clipBehavior: Clip.antiAlias,
                                              margin: const EdgeInsets.only(bottom: 12),
-                                             child: Padding(
-                                               padding: const EdgeInsets.all(16.0),
-                                               child: Column(
-                                                 crossAxisAlignment: CrossAxisAlignment.start,
-                                                 children: [
-                                                   Row(
-                                                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                                     children: [
-                                                       Row(
-                                                         children: [
-                                                           CircleAvatar(
-                                                             radius: 16,
-                                                             backgroundColor: AppTheme.accentGold.withOpacity(0.2),
-                                                             backgroundImage: fPhoto != null ? NetworkImage(fPhoto) : null,
-                                                             child: fPhoto == null ? Text(fName[0].toUpperCase(), style: const TextStyle(color: AppTheme.accentGold, fontSize: 12)) : null,
+                                             child: InkWell(
+                                               onTap: canOpenFriendDrink
+                                                   ? () {
+                                                       Navigator.push(
+                                                         context,
+                                                         MaterialPageRoute(
+                                                           builder: (context) => DrinkDetailView(
+                                                             drinkId: fDrinkId,
+                                                             isReadOnly: true,
+                                                             friendName: fName,
+                                                             friendUserId: fId,
                                                            ),
-                                                           const SizedBox(width: 10),
-                                                           Text(fName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                                                         ],
-                                                       ),
-                                                       Container(
-                                                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                                         decoration: BoxDecoration(
-                                                           color: AppTheme.accentGold.withOpacity(0.2),
-                                                           borderRadius: BorderRadius.circular(8),
-                                                           border: Border.all(color: AppTheme.accentGold.withOpacity(0.5)),
                                                          ),
-                                                         child: Text(
-                                                           '${score.toStringAsFixed(1)} / 10 ⭐',
-                                                           style: const TextStyle(color: AppTheme.accentGold, fontWeight: FontWeight.bold, fontSize: 12),
+                                                       );
+                                                     }
+                                                   : null,
+                                               child: Padding(
+                                                 padding: const EdgeInsets.all(16.0),
+                                                 child: Column(
+                                                   crossAxisAlignment: CrossAxisAlignment.start,
+                                                   children: [
+                                                     Row(
+                                                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                                       children: [
+                                                         Expanded(
+                                                           child: Row(
+                                                             children: [
+                                                               CircleAvatar(
+                                                                 radius: 16,
+                                                                 backgroundColor: AppTheme.accentGold.withOpacity(0.2),
+                                                                 backgroundImage: hasPhoto ? NetworkImage(fPhoto) : null,
+                                                                 child: !hasPhoto
+                                                                     ? Text(
+                                                                         fName.isNotEmpty ? fName[0].toUpperCase() : 'V',
+                                                                         style: const TextStyle(color: AppTheme.accentGold, fontSize: 12),
+                                                                       )
+                                                                     : null,
+                                                               ),
+                                                               const SizedBox(width: 10),
+                                                               Flexible(
+                                                                 child: Text(
+                                                                   fName,
+                                                                   style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                                                                   overflow: TextOverflow.ellipsis,
+                                                                 ),
+                                                               ),
+                                                             ],
+                                                           ),
                                                          ),
+                                                         Row(
+                                                           mainAxisSize: MainAxisSize.min,
+                                                           children: [
+                                                             Container(
+                                                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                                               decoration: BoxDecoration(
+                                                                 color: AppTheme.accentGold.withOpacity(0.2),
+                                                                 borderRadius: BorderRadius.circular(8),
+                                                                 border: Border.all(color: AppTheme.accentGold.withOpacity(0.5)),
+                                                               ),
+                                                               child: Text(
+                                                                 '${score.toStringAsFixed(1)} / 10 ⭐',
+                                                                 style: const TextStyle(color: AppTheme.accentGold, fontWeight: FontWeight.bold, fontSize: 12),
+                                                               ),
+                                                             ),
+                                                             if (canOpenFriendDrink) ...[
+                                                               const SizedBox(width: 6),
+                                                               const Icon(Icons.chevron_right, color: AppTheme.textSecondary, size: 20),
+                                                             ],
+                                                           ],
+                                                         ),
+                                                       ],
+                                                     ),
+                                                     if (comment.isNotEmpty) ...[
+                                                       const SizedBox(height: 10),
+                                                       Text(
+                                                         '"$comment"',
+                                                         style: const TextStyle(color: AppTheme.textPrimary, fontStyle: FontStyle.italic, fontSize: 13),
                                                        ),
                                                      ],
-                                                   ),
-                                                   if (comment.isNotEmpty) ...[
-                                                     const SizedBox(height: 10),
-                                                     Text(
-                                                       '"$comment"',
-                                                       style: const TextStyle(color: AppTheme.textPrimary, fontStyle: FontStyle.italic, fontSize: 13),
-                                                     ),
                                                    ],
-                                                 ],
+                                                 ),
                                                ),
                                              ),
                                            );

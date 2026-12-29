@@ -678,6 +678,7 @@ class SocialService {
         }
 
         matches.add({
+          'drinkId': drinkDoc.id,
           'friendId': friendId,
           'friendName': friendName,
           'friendPhoto': friendPhoto,
