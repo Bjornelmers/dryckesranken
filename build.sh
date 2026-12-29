@@ -25,8 +25,8 @@ flutter --version
 # Enable Web support
 flutter config --enable-web
 
-# Build release static files
+# Build release static files (with Wasm + automatic JS/CanvasKit fallback)
 echo "Building Flutter Web release..."
-flutter build web --release
+flutter build web --release --wasm
 
 echo "=== BUILD COMPLETE! ==="

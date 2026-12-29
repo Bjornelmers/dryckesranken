@@ -95,6 +95,10 @@ class AppViewModel extends ChangeNotifier {
       _currentUser = user;
 
       if (user != null) {
+        // Immediately show locally cached cloud drinks for this user while fetching fresh data
+        _drinks = _storageService.getCachedCloudDrinks(user.uid);
+        _invalidateDrinksCache();
+
         // Start fetching drinks in parallel while checking API key
         final drinksFuture = _loadDrinks();
 
@@ -118,6 +122,9 @@ class AppViewModel extends ChangeNotifier {
         await drinksFuture;
         _isDrinksLoading = false;
         notifyListeners();
+
+        // Background migration of legacy full-size Base64 drinks
+        _storageService.migrateLegacyDrinkImagesInCloud(user.uid, _drinks);
       } else {
         _isInitializing = false;
         _isDrinksLoading = true;
@@ -152,12 +159,15 @@ class AppViewModel extends ChangeNotifier {
     try {
       if (isLoggedIn) {
         _drinks = await _storageService.getDrinksFromCloud(_currentUser!.uid);
+        await _storageService.cacheCloudDrinks(_currentUser!.uid, _drinks);
       } else {
         _drinks = _storageService.getDrinks();
       }
     } catch (e) {
       print('Error loading drinks in ViewModel: $e');
-      _drinks = [];
+      if (!isLoggedIn || _drinks.isEmpty) {
+        _drinks = [];
+      }
     } finally {
       _invalidateDrinksCache();
     }
@@ -431,20 +441,24 @@ class AppViewModel extends ChangeNotifier {
   }
 
   Future<void> addDrink(DrinkModel drink) async {
+    DrinkModel savedDrink = drink;
     if (isLoggedIn) {
-      await _storageService.saveDrinkToCloud(_currentUser!.uid, drink);
+      savedDrink = await _storageService.saveDrinkToCloud(_currentUser!.uid, drink);
     } else {
       await _storageService.saveDrink(drink);
     }
 
-    final existingIndex = _drinks.indexWhere((d) => d.id == drink.id);
+    final existingIndex = _drinks.indexWhere((d) => d.id == savedDrink.id);
     if (existingIndex != -1) {
-      _drinks[existingIndex] = drink;
+      _drinks[existingIndex] = savedDrink;
     } else {
-      _drinks.insert(0, drink);
+      _drinks.insert(0, savedDrink);
     }
     _drinks.sort((a, b) => b.createdAt.compareTo(a.createdAt));
     _invalidateDrinksCache();
+    if (isLoggedIn) {
+      await _storageService.cacheCloudDrinks(_currentUser!.uid, _drinks);
+    }
     notifyListeners();
   }
 
@@ -457,6 +471,9 @@ class AppViewModel extends ChangeNotifier {
 
     _drinks.removeWhere((d) => d.id == id);
     _invalidateDrinksCache();
+    if (isLoggedIn) {
+      await _storageService.cacheCloudDrinks(_currentUser!.uid, _drinks);
+    }
     notifyListeners();
   }
 
@@ -469,6 +486,7 @@ class AppViewModel extends ChangeNotifier {
       for (var drink in _drinks) {
         await _storageService.deleteDrinkFromCloud(_currentUser!.uid, drink.id);
       }
+      await _storageService.clearCloudCache(_currentUser!.uid);
     } else {
       // Clear local Hive
       await _storageService.clearAll();
@@ -498,9 +516,11 @@ class AppViewModel extends ChangeNotifier {
   String exportBackupJson() {
     final list = _drinks.map((drink) {
       final map = drink.toMap();
-      if (drink.imageBytes != null) {
-        map['imageBytes'] = base64Encode(drink.imageBytes!);
+      final bytes = drink.fullImageBytes;
+      if (bytes != null) {
+        map['imageBytes'] = base64Encode(bytes);
       }
+      map.remove('thumbnailBytes');
       return map;
     }).toList();
 

@@ -1,13 +1,12 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
-import 'dart:html' as html;
-import 'dart:js' as js;
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import 'package:ranking_app/data/models/drink_model.dart';
+import 'package:ranking_app/data/services/web_utils.dart';
 import 'package:ranking_app/ui/core/theme.dart';
 import '../../app_view_model.dart';
 import '../../social/social_view_model.dart';
@@ -121,25 +120,6 @@ class _AddDrinkViewState extends State<AddDrinkView> with SingleTickerProviderSt
   @override
   void initState() {
     super.initState();
-    
-    // Register JS helper for sharing if on web
-    try {
-      js.context.callMethod('eval', [
-        '''
-        window.shareDrinkFile = function(file) {
-          if (!navigator.share) {
-            throw new Error("navigator.share is not supported");
-          }
-          return navigator.share({
-            files: [file],
-            title: "Spara bild"
-          });
-        }
-        '''
-      ]);
-    } catch (_) {
-      // Ignore if context not available
-    }
 
     _animationController = AnimationController(
       vsync: this,
@@ -158,7 +138,7 @@ class _AddDrinkViewState extends State<AddDrinkView> with SingleTickerProviderSt
     // Pre-populate if editing or prefilling from friend's review
     if (widget.drinkToEdit != null) {
       final drink = widget.drinkToEdit!;
-      _imageBytes = drink.imageBytes;
+      _imageBytes = drink.fullImageBytes;
       _hasScanned = true;
       _nameController.text = drink.name;
       _brandController.text = drink.brand;
@@ -175,7 +155,7 @@ class _AddDrinkViewState extends State<AddDrinkView> with SingleTickerProviderSt
       _selectedMainCategory = drink.mainCategory ?? 'Öl';
     } else if (widget.prefillDrink != null) {
       final drink = widget.prefillDrink!;
-      _imageBytes = drink.imageBytes;
+      _imageBytes = drink.fullImageBytes;
       _hasScanned = true;
       _nameController.text = drink.name;
       _brandController.text = drink.brand;
@@ -270,36 +250,21 @@ class _AddDrinkViewState extends State<AddDrinkView> with SingleTickerProviderSt
   // Save/Share captured photo to local storage/gallery
   Future<void> _saveImageToGallery() async {
     if (_imageBytes == null) return;
-    
+
     try {
-      final blob = html.Blob([_imageBytes!], 'image/jpeg');
       final fileName = 'dryck_${DateTime.now().millisecondsSinceEpoch}.jpg';
-      final file = html.File([blob], fileName, {'type': 'image/jpeg'});
+      final shared = await WebUtils.shareOrDownloadImage(_imageBytes!, filename: fileName);
 
-      // Call the JS function shareDrinkFile registered in initState
-      js.context.callMethod('shareDrinkFile', [file]);
+      if (!shared && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Delning stöds inte på denna enhet. Bilden sparas i dina hämtade filer.'),
+            backgroundColor: AppTheme.surfaceCardColor,
+          ),
+        );
+      }
     } catch (e) {
-      // Fallback: download file
-      try {
-        final blob = html.Blob([_imageBytes!]);
-        final url = html.Url.createObjectUrlFromBlob(blob);
-        final anchor = html.document.createElement('a') as html.AnchorElement
-          ..href = url
-          ..download = 'dryck_${DateTime.now().millisecondsSinceEpoch}.jpg';
-        html.document.body?.children.add(anchor);
-        anchor.click();
-        html.document.body?.children.remove(anchor);
-        html.Url.revokeObjectUrl(url);
-
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Delning stöds inte på denna enhet. Bilden sparas i dina hämtade filer.'),
-              backgroundColor: AppTheme.surfaceCardColor,
-            ),
-          );
-        }
-      } catch (err) {
+      if (mounted) {
         setState(() {
           _errorMessage = 'Det gick inte att spara bilden: $e';
         });
@@ -1185,56 +1150,45 @@ class _AddDrinkViewState extends State<AddDrinkView> with SingleTickerProviderSt
     });
 
     try {
-      if (html.window.navigator.geolocation != null) {
-        html.window.navigator.geolocation.getCurrentPosition().then((pos) async {
-          final coords = pos.coords;
-          if (coords != null && coords.latitude != null && coords.longitude != null) {
-            final lat = coords.latitude;
-            final lng = coords.longitude;
+      final pos = await WebUtils.getCurrentPosition();
+      if (pos != null) {
+        final lat = pos.lat;
+        final lng = pos.lng;
 
-            final url = Uri.parse('https://nominatim.openstreetmap.org/reverse?format=json&lat=$lat&lon=$lng');
-            final response = await http.get(url, headers: {'User-Agent': 'Dryckesranken_App'});
-            if (response.statusCode == 200) {
-              final data = jsonDecode(response.body);
-              final address = data['address'] as Map?;
-              if (address != null) {
-                final city = address['city'] ?? address['town'] ?? address['village'] ?? address['suburb'] ?? '';
-                final country = address['country'] ?? '';
-                setState(() {
-                  _locationController.text = city.isNotEmpty ? '$city, $country' : country;
-                  _isLocating = false;
-                });
-              } else {
-                setState(() {
-                  _locationController.text = '$lat, $lng';
-                  _isLocating = false;
-                });
-              }
-            } else {
+        final url = Uri.parse('https://nominatim.openstreetmap.org/reverse?format=json&lat=$lat&lon=$lng');
+        final response = await http.get(url, headers: {'User-Agent': 'Dryckesranken_App'});
+        if (response.statusCode == 200) {
+          final data = jsonDecode(response.body);
+          final address = data['address'] as Map?;
+          if (address != null) {
+            final city = address['city'] ?? address['town'] ?? address['village'] ?? address['suburb'] ?? '';
+            final country = address['country'] ?? '';
+            if (mounted) {
               setState(() {
-                _locationController.text = '$lat, $lng';
+                _locationController.text = city.isNotEmpty ? '$city, $country' : country;
                 _isLocating = false;
               });
             }
-          } else {
-            setState(() {
-              _isLocating = false;
-            });
+            return;
           }
-        }, onError: (err) {
+        }
+        if (mounted) {
           setState(() {
+            _locationController.text = '$lat, $lng';
             _isLocating = false;
           });
-        });
-      } else {
+        }
+      } else if (mounted) {
         setState(() {
           _isLocating = false;
         });
       }
     } catch (_) {
-      setState(() {
-        _isLocating = false;
-      });
+      if (mounted) {
+        setState(() {
+          _isLocating = false;
+        });
+      }
     }
   }
 

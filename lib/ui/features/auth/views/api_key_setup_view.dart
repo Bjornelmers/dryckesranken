@@ -1,6 +1,6 @@
-import 'dart:html' as html;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../../../data/services/web_utils.dart';
 import '../../app_view_model.dart';
 import '../../../core/theme.dart';
 
@@ -181,7 +181,7 @@ class _ApiKeySetupViewState extends State<ApiKeySetupView> {
                           const SizedBox(height: 20),
                           InkWell(
                             onTap: () {
-                              html.window.open('https://aistudio.google.com/app/apikey', '_blank');
+                              WebUtils.openUrl('https://aistudio.google.com/app/apikey');
                             },
                             child: const Text(
                               'Hämta en gratis Gemini API-nyckel från Google AI Studio',

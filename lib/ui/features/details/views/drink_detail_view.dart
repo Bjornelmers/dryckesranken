@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:ranking_app/data/models/drink_model.dart';
@@ -30,7 +31,9 @@ class DrinkDetailView extends StatefulWidget {
 
 class _DrinkDetailViewState extends State<DrinkDetailView> {
   DrinkModel? _loadedDrink;
+  Uint8List? _fullImageBytes;
   bool _isLoading = false;
+  bool _requestedFullImage = false;
 
   @override
   void initState() {
@@ -38,10 +41,32 @@ class _DrinkDetailViewState extends State<DrinkDetailView> {
     if (widget.initialDrink == null) {
       // Check if we already have it in local viewmodel, if not, load it
       final appVm = Provider.of<AppViewModel>(context, listen: false);
-      final hasLocal = appVm.allDrinks.any((d) => d.id == widget.drinkId);
-      if (!hasLocal) {
+      final localMatch = appVm.allDrinks.where((d) => d.id == widget.drinkId);
+      if (localMatch.isEmpty) {
         _loadDrink();
+      } else {
+        _maybeLoadFullImage(localMatch.first);
       }
+    } else {
+      _maybeLoadFullImage(widget.initialDrink!);
+    }
+  }
+
+  Future<void> _maybeLoadFullImage(DrinkModel drink) async {
+    if (_requestedFullImage || drink.imageBytes != null || !drink.hasFullImage) {
+      return;
+    }
+    _requestedFullImage = true;
+
+    final appVm = Provider.of<AppViewModel>(context, listen: false);
+    final ownerId = widget.friendUserId ?? (appVm.isLoggedIn ? appVm.currentUser!.uid : null);
+    if (ownerId == null) return;
+
+    final fullBytes = await StorageService().getDrinkFullImageFromCloud(ownerId, drink.id);
+    if (fullBytes != null && mounted) {
+      setState(() {
+        _fullImageBytes = fullBytes;
+      });
     }
   }
 
@@ -60,6 +85,9 @@ class _DrinkDetailViewState extends State<DrinkDetailView> {
             _loadedDrink = drink;
             _isLoading = false;
           });
+          if (drink != null) {
+            _maybeLoadFullImage(drink);
+          }
         }
       } else {
         setState(() {
@@ -101,6 +129,10 @@ class _DrinkDetailViewState extends State<DrinkDetailView> {
           );
         }
         final DrinkModel drink = targetDrink;
+        final Uint8List? displayImageBytes = _fullImageBytes ?? drink.fullImageBytes;
+        final DrinkModel fullDrink = displayImageBytes != null && drink.imageBytes == null
+            ? drink.copyWith(imageBytes: displayImageBytes)
+            : drink;
         final bool canEdit = !widget.isReadOnly && drinkIndex != -1;
         final bool hasAlreadyRated = viewModel.allDrinks.any((d) =>
             d.name.toLowerCase().trim() == drink.name.toLowerCase().trim() &&
@@ -121,7 +153,7 @@ class _DrinkDetailViewState extends State<DrinkDetailView> {
                   if (canEdit) ...[
                     IconButton(
                       icon: const Icon(Icons.edit_outlined, color: Colors.white),
-                      onPressed: () => _editDrink(context, drink),
+                      onPressed: () => _editDrink(context, fullDrink),
                     ),
                     IconButton(
                       icon: const Icon(Icons.delete_outline, color: Colors.white),
@@ -130,13 +162,14 @@ class _DrinkDetailViewState extends State<DrinkDetailView> {
                   ],
                 ],
                 flexibleSpace: FlexibleSpaceBar(
-                  background: drink.imageBytes != null
+                  background: displayImageBytes != null
                       ? Stack(
                           fit: StackFit.expand,
                           children: [
                             Image.memory(
-                              drink.imageBytes!,
+                              displayImageBytes,
                               fit: BoxFit.cover,
+                              gaplessPlayback: true,
                             ),
                             // Black gradient at the bottom of the image for readibility
                             const DecoratedBox(
@@ -320,7 +353,7 @@ class _DrinkDetailViewState extends State<DrinkDetailView> {
                                           Navigator.push(
                                             context,
                                             MaterialPageRoute(
-                                              builder: (context) => AddDrinkView(prefillDrink: drink),
+                                              builder: (context) => AddDrinkView(prefillDrink: fullDrink),
                                             ),
                                           );
                                         },

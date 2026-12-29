@@ -43,6 +43,41 @@ class SocialService {
     return 'friendsOnly';
   }
 
+  // Sync profile only if missing or changed, and return current privacy mode in a single read
+  Future<String> syncProfileIfNeededAndGetPrivacy({
+    required String userId,
+    required String displayName,
+    required String? photoURL,
+    required String email,
+  }) async {
+    try {
+      final docRef = _firestore.collection('users').doc(userId);
+      final doc = await docRef.get();
+      final existing = doc.data();
+
+      final needsWrite = existing == null ||
+          existing['displayName'] != displayName ||
+          existing['photoURL'] != photoURL ||
+          (email.isNotEmpty && existing['email'] != email);
+
+      if (needsWrite) {
+        await docRef.set({
+          'displayName': displayName,
+          'photoURL': photoURL,
+          if (email.isNotEmpty || existing == null) 'email': email,
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      }
+
+      if (existing != null) {
+        return existing['privacyMode'] as String? ?? 'friendsOnly';
+      }
+    } catch (e) {
+      print('Error syncing user profile: $e');
+    }
+    return 'friendsOnly';
+  }
+
   // Search users by display name or email (excludes 'private' profiles and current user)
   Future<List<Map<String, dynamic>>> searchUsers({
     required String query,
@@ -52,7 +87,7 @@ class SocialService {
     final cleanQuery = query.trim().toLowerCase();
 
     try {
-      final snapshot = await _firestore.collection('users').get();
+      final snapshot = await _firestore.collection('users').limit(100).get();
       final List<Map<String, dynamic>> results = [];
 
       for (var doc in snapshot.docs) {
@@ -469,13 +504,14 @@ class SocialService {
 
   // --- Drink Comparisons Across Friends ---
 
-  // Find ratings by friends for a specific drink name
+  // Find ratings by friends for a specific drink name (targeted query instead of full collection scans)
   Future<List<Map<String, dynamic>>> getFriendsDrinkRatings({
     required String currentUserId,
     required String drinkName,
   }) async {
-    if (drinkName.trim().isEmpty) return [];
-    final cleanName = drinkName.trim().toLowerCase();
+    final trimmedName = drinkName.trim();
+    if (trimmedName.isEmpty) return [];
+    final cleanName = trimmedName.toLowerCase();
 
     try {
       // 1. Fetch friend IDs
@@ -485,36 +521,46 @@ class SocialService {
           .collection('friends')
           .get();
 
-      final List<Map<String, dynamic>> friendRatings = [];
+      if (friendsSnap.docs.isEmpty) return [];
 
-      for (var friendDoc in friendsSnap.docs) {
-        final friendId = friendDoc.id;
-        final friendName = friendDoc.data()['displayName'] as String? ?? 'Vän';
-        final friendPhoto = friendDoc.data()['photoURL'] as String?;
+      final perFriendLists = await Future.wait(
+        friendsSnap.docs.map((friendDoc) async {
+          final friendId = friendDoc.id;
+          final friendName = friendDoc.data()['displayName'] as String? ?? 'Vän';
+          final friendPhoto = friendDoc.data()['photoURL'] as String?;
+          final drinksRef = _firestore
+              .collection('users')
+              .doc(friendId)
+              .collection('drinks');
 
-        // 2. Fetch drinks subcollection of friend
-        final drinksSnap = await _firestore
-            .collection('users')
-            .doc(friendId)
-            .collection('drinks')
-            .get();
+          // Query both normalized nameLower and exact name (for legacy docs) in parallel
+          final snaps = await Future.wait([
+            drinksRef.where('nameLower', isEqualTo: cleanName).get(),
+            drinksRef.where('name', isEqualTo: trimmedName).get(),
+          ]);
 
-        for (var drinkDoc in drinksSnap.docs) {
-          final data = drinkDoc.data();
-          final dName = (data['name'] as String? ?? '').toLowerCase();
-          if (dName == cleanName) {
-            friendRatings.add({
-              'friendId': friendId,
-              'friendName': friendName,
-              'friendPhoto': friendPhoto,
-              'rating': (data['rating'] as num?)?.toDouble() ?? 5.0,
-              'comment': data['comment'] as String? ?? '',
-              'createdAt': data['createdAt'],
-            });
+          final seenDocIds = <String>{};
+          final matches = <Map<String, dynamic>>[];
+
+          for (final snap in snaps) {
+            for (final drinkDoc in snap.docs) {
+              if (!seenDocIds.add(drinkDoc.id)) continue;
+              final data = drinkDoc.data();
+              matches.add({
+                'friendId': friendId,
+                'friendName': friendName,
+                'friendPhoto': friendPhoto,
+                'rating': (data['rating'] as num?)?.toDouble() ?? 5.0,
+                'comment': data['comment'] as String? ?? '',
+                'createdAt': data['createdAt'],
+              });
+            }
           }
-        }
-      }
-      return friendRatings;
+          return matches;
+        }),
+      );
+
+      return perFriendLists.expand((list) => list).toList();
     } catch (e) {
       print('Error fetching friends drink ratings: $e');
       return [];

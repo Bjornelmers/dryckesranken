@@ -9,6 +9,8 @@ class DrinkModel {
   final double rating;
   final String comment;
   final Uint8List? imageBytes;
+  final Uint8List? thumbnailBytes;
+  final bool hasFullImage;
   final String scannedDescription;
   final DateTime createdAt;
   final String? location;
@@ -26,6 +28,8 @@ class DrinkModel {
     required this.rating,
     required this.comment,
     this.imageBytes,
+    this.thumbnailBytes,
+    this.hasFullImage = false,
     required this.scannedDescription,
     required this.createdAt,
     this.location,
@@ -35,17 +39,28 @@ class DrinkModel {
     this.mainCategory,
   });
 
+  /// Best image bytes for list/grid cards (prefers lightweight thumbnail).
+  Uint8List? get cardImageBytes => thumbnailBytes ?? imageBytes;
+
+  /// Best image bytes available in memory for detail view (prefers full image).
+  Uint8List? get fullImageBytes => imageBytes ?? thumbnailBytes;
+
+  String get nameLower => name.trim().toLowerCase();
+
   // Convert DrinkModel to a Map for Hive/Firestore storage
   Map<String, dynamic> toMap() {
     return {
       'id': id,
       'name': name,
+      'nameLower': nameLower,
       'brand': brand,
       'type': type,
       'abv': abv,
       'rating': rating,
       'comment': comment,
       'imageBytes': imageBytes,
+      'thumbnailBytes': thumbnailBytes,
+      'hasFullImage': hasFullImage,
       'scannedDescription': scannedDescription,
       'createdAt': createdAt.toIso8601String(),
       'location': location,
@@ -58,6 +73,13 @@ class DrinkModel {
 
   // Create DrinkModel from a Map
   factory DrinkModel.fromMap(Map<dynamic, dynamic> map) {
+    Uint8List? parseBytes(dynamic val) {
+      if (val is Uint8List) return val;
+      if (val is List<int>) return Uint8List.fromList(val);
+      if (val is List) return Uint8List.fromList(val.cast<int>());
+      return null;
+    }
+
     return DrinkModel(
       id: map['id'] as String,
       name: map['name'] as String? ?? '',
@@ -66,7 +88,9 @@ class DrinkModel {
       abv: (map['abv'] as num? ?? 0.0).toDouble(),
       rating: (map['rating'] as num? ?? 1.0).toDouble(),
       comment: map['comment'] as String? ?? '',
-      imageBytes: map['imageBytes'] as Uint8List?,
+      imageBytes: parseBytes(map['imageBytes']),
+      thumbnailBytes: parseBytes(map['thumbnailBytes']),
+      hasFullImage: map['hasFullImage'] as bool? ?? false,
       scannedDescription: map['scannedDescription'] as String? ?? '',
       createdAt: map['createdAt'] != null
           ? DateTime.parse(map['createdAt'] as String)
@@ -89,6 +113,8 @@ class DrinkModel {
     double? rating,
     String? comment,
     Uint8List? imageBytes,
+    Uint8List? thumbnailBytes,
+    bool? hasFullImage,
     String? scannedDescription,
     DateTime? createdAt,
     String? location,
@@ -106,6 +132,8 @@ class DrinkModel {
       rating: rating ?? this.rating,
       comment: comment ?? this.comment,
       imageBytes: imageBytes ?? this.imageBytes,
+      thumbnailBytes: thumbnailBytes ?? this.thumbnailBytes,
+      hasFullImage: hasFullImage ?? this.hasFullImage,
       scannedDescription: scannedDescription ?? this.scannedDescription,
       createdAt: createdAt ?? this.createdAt,
       location: location ?? this.location,

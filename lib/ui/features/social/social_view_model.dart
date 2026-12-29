@@ -61,15 +61,7 @@ class SocialViewModel extends ChangeNotifier {
     _cancelSubscriptions();
 
     if (_currentUserId != null && _currentUserId!.isNotEmpty) {
-      // Sync user profile data to Firestore
-      _socialService.updateUserProfile(
-        userId: _currentUserId!,
-        displayName: _currentUserName!,
-        photoURL: _currentUserPhoto,
-        email: userEmail ?? '',
-      );
-
-      _loadPrivacyMode();
+      _syncProfileAndLoadPrivacy(userEmail ?? '');
       _startListeners();
     } else {
       _resetState();
@@ -80,9 +72,14 @@ class SocialViewModel extends ChangeNotifier {
     return await _socialService.getUserPrivacyMode(userId);
   }
 
-  Future<void> _loadPrivacyMode() async {
+  Future<void> _syncProfileAndLoadPrivacy(String email) async {
     if (_currentUserId == null) return;
-    _privacyMode = await _socialService.getUserPrivacyMode(_currentUserId!);
+    _privacyMode = await _socialService.syncProfileIfNeededAndGetPrivacy(
+      userId: _currentUserId!,
+      displayName: _currentUserName!,
+      photoURL: _currentUserPhoto,
+      email: email,
+    );
     notifyListeners();
   }
 

@@ -276,13 +276,13 @@ class DashboardView extends StatelessWidget {
                 )
               else
                 SliverPadding(
-                  padding: const EdgeInsets.all(20.0),
+                  padding: const EdgeInsets.all(16.0),
                   sliver: SliverGrid(
                     gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                       crossAxisCount: _getResponsiveCrossAxisCount(context),
-                      crossAxisSpacing: 16.0,
-                      mainAxisSpacing: 16.0,
-                      childAspectRatio: 0.8,
+                      crossAxisSpacing: 12.0,
+                      mainAxisSpacing: 12.0,
+                      childAspectRatio: MediaQuery.of(context).size.width < 550 ? 0.72 : 0.8,
                     ),
                     delegate: SliverChildBuilderDelegate(
                       (context, index) {
@@ -308,13 +308,12 @@ class DashboardView extends StatelessWidget {
     );
   }
 
-  // Determine grid columns based on screen width
+  // Determine grid columns based on screen width (2 columns on mobile, matching friend profile view)
   int _getResponsiveCrossAxisCount(BuildContext context) {
     double width = MediaQuery.of(context).size.width;
     if (width > 1200) return 4;
     if (width > 800) return 3;
-    if (width > 550) return 2;
-    return 1;
+    return 2;
   }
 
   Widget _buildStatsSection(BuildContext context, AppViewModel viewModel) {
@@ -589,6 +588,7 @@ class DashboardView extends StatelessWidget {
   }
 
   Widget _buildDrinkCard(BuildContext context, dynamic drink) {
+    final cardBytes = drink.cardImageBytes;
     return Card(
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -607,9 +607,9 @@ class DashboardView extends StatelessWidget {
               children: [
                 // Drink Image thumbnail
                 Expanded(
-                  child: drink.imageBytes != null
+                  child: cardBytes != null
                       ? Image.memory(
-                          drink.imageBytes!,
+                          cardBytes,
                           fit: BoxFit.cover,
                           width: double.infinity,
                           cacheWidth: 480,
@@ -619,7 +619,7 @@ class DashboardView extends StatelessWidget {
                           color: AppTheme.surfaceColor,
                           child: const Icon(
                             Icons.local_bar,
-                            size: 50,
+                            size: 44,
                             color: AppTheme.borderLight,
                           ),
                         ),
@@ -627,92 +627,86 @@ class DashboardView extends StatelessWidget {
 
                 // Drink Text info
                 Padding(
-                  padding: const EdgeInsets.all(12.0),
+                  padding: const EdgeInsets.all(10.0),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      Text(
+                        drink.name,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                          color: AppTheme.textPrimary,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 2),
                       Row(
                         children: [
                           Expanded(
                             child: Text(
-                              drink.name,
+                              drink.brand,
                               style: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
-                                color: AppTheme.textPrimary,
+                                fontSize: 11,
+                                color: AppTheme.textSecondary,
                               ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
-                        ],
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        drink.brand,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: AppTheme.textSecondary,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 8),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Expanded(
-                            child: Wrap(
-                              spacing: 4,
-                              runSpacing: 4,
-                              children: [
-                                if (drink.mainCategory != null && drink.mainCategory!.isNotEmpty)
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                    decoration: BoxDecoration(
-                                      color: AppTheme.surfaceColor,
-                                      borderRadius: BorderRadius.circular(6),
-                                    ),
-                                    child: Text(
-                                      drink.mainCategory!,
-                                      style: const TextStyle(
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w600,
-                                        color: AppTheme.accentPink,
-                                      ),
-                                    ),
-                                  ),
-                                ...drink.type.split(',').map((tag) {
-                                  final t = tag.trim();
-                                  if (t.isEmpty) return const SizedBox.shrink();
-                                  return Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                    decoration: BoxDecoration(
-                                      color: AppTheme.surfaceColor,
-                                      borderRadius: BorderRadius.circular(6),
-                                    ),
-                                    child: Text(
-                                      t,
-                                      style: const TextStyle(
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w600,
-                                        color: AppTheme.accentCyan,
-                                      ),
-                                    ),
-                                  );
-                                }).toList(),
-                              ],
-                            ),
-                          ),
+                          const SizedBox(width: 4),
                           Text(
-                            drink.abv > 0 ? '${drink.abv}% ABV' : 'Alkoholfri',
+                            drink.abv > 0 ? '${drink.abv}%' : '0%',
                             style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w500,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
                               color: AppTheme.textSecondary,
                             ),
                           ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 4,
+                        runSpacing: 4,
+                        children: [
+                          if (drink.mainCategory != null && drink.mainCategory!.isNotEmpty)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: AppTheme.surfaceColor,
+                                borderRadius: BorderRadius.circular(5),
+                              ),
+                              child: Text(
+                                drink.mainCategory!,
+                                style: const TextStyle(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppTheme.accentPink,
+                                ),
+                              ),
+                            ),
+                          ...drink.type.split(',').take(2).map((tag) {
+                            final t = tag.trim();
+                            if (t.isEmpty) return const SizedBox.shrink();
+                            return Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: AppTheme.surfaceColor,
+                                borderRadius: BorderRadius.circular(5),
+                              ),
+                              child: Text(
+                                t,
+                                style: const TextStyle(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppTheme.accentCyan,
+                                ),
+                              ),
+                            );
+                          }).toList(),
                         ],
                       ),
                     ],
@@ -723,10 +717,10 @@ class DashboardView extends StatelessWidget {
 
             // Rating Badge (Positioned at top right of the card)
             Positioned(
-              top: 12,
-              right: 12,
+              top: 8,
+              right: 8,
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
                   color: AppTheme.getRatingColor(drink.rating),
                   borderRadius: BorderRadius.circular(10),
@@ -735,14 +729,14 @@ class DashboardView extends StatelessWidget {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.star, color: Colors.white, size: 14),
-                    const SizedBox(width: 4),
+                    const Icon(Icons.star, color: Colors.white, size: 12),
+                    const SizedBox(width: 3),
                     Text(
                       '${drink.rating}',
                       style: const TextStyle(
                         color: Colors.white,
                         fontWeight: FontWeight.w900,
-                        fontSize: 13,
+                        fontSize: 12,
                       ),
                     ),
                   ],

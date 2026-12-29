@@ -3,14 +3,17 @@ import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import '../models/drink_model.dart';
+import 'web_utils.dart';
 
 class StorageService {
   static const String _drinksBoxName = 'drinks_box';
   static const String _settingsBoxName = 'settings_box';
+  static const String _cloudCacheBoxName = 'cloud_drinks_cache_box';
   static const String _apiKeyField = 'gemini_api_key';
 
   late Box _drinksBox;
   late Box _settingsBox;
+  late Box _cloudCacheBox;
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
 
   // Initialize Hive and open boxes
@@ -18,6 +21,49 @@ class StorageService {
     await Hive.initFlutter();
     _drinksBox = await Hive.openBox(_drinksBoxName);
     _settingsBox = await Hive.openBox(_settingsBoxName);
+    _cloudCacheBox = await Hive.openBox(_cloudCacheBoxName);
+  }
+
+  // --- Local Cloud Cache Methods (for instant startup) ---
+
+  List<DrinkModel> getCachedCloudDrinks(String userId) {
+    try {
+      final raw = _cloudCacheBox.get(userId);
+      if (raw is! List) return [];
+      final drinks = <DrinkModel>[];
+      for (final item in raw) {
+        if (item is Map) {
+          drinks.add(DrinkModel.fromMap(item));
+        }
+      }
+      drinks.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      return drinks;
+    } catch (e) {
+      print('Error loading cached cloud drinks from Hive: $e');
+      return [];
+    }
+  }
+
+  Future<void> cacheCloudDrinks(String userId, List<DrinkModel> drinks) async {
+    try {
+      final serialized = drinks.map((d) {
+        final map = d.toMap();
+        // Keep Hive cache lightweight: omit full image if thumbnail exists
+        if (d.thumbnailBytes != null) {
+          map['imageBytes'] = null;
+        }
+        return map;
+      }).toList();
+      await _cloudCacheBox.put(userId, serialized);
+    } catch (e) {
+      print('Error caching cloud drinks in Hive: $e');
+    }
+  }
+
+  Future<void> clearCloudCache(String userId) async {
+    try {
+      await _cloudCacheBox.delete(userId);
+    } catch (_) {}
   }
 
   // --- Local Hive Methods ---
@@ -90,30 +136,127 @@ class StorageService {
     }
   }
 
-  // Save or update a drink in Firestore
-  Future<void> saveDrinkToCloud(String userId, DrinkModel drink) async {
+  // Lazy-load full-resolution image from the separate drinkImages subcollection
+  Future<Uint8List?> getDrinkFullImageFromCloud(String userId, String drinkId) async {
     try {
+      final doc = await _firestore
+          .collection('users')
+          .doc(userId)
+          .collection('drinkImages')
+          .doc(drinkId)
+          .get();
+      if (doc.exists && doc.data() != null) {
+        return _decodeBytes(doc.data()!['imageBytes']);
+      }
+      return null;
+    } catch (e) {
+      print('Error loading full drink image from Firestore: $e');
+      return null;
+    }
+  }
+
+  // Save or update a drink in Firestore with thumbnail split + full image in drinkImages
+  Future<DrinkModel> saveDrinkToCloud(String userId, DrinkModel drink) async {
+    try {
+      final fullBytes = drink.fullImageBytes;
+      Uint8List? thumbBytes = drink.thumbnailBytes;
+      bool hasFull = drink.hasFullImage;
+
+      if (fullBytes != null) {
+        thumbBytes ??= await WebUtils.createThumbnail(
+          fullBytes,
+          maxDimension: 480,
+          quality: 0.74,
+        );
+        hasFull = true;
+
+        // 1. Save full-resolution image separately so list queries stay lightweight
+        await _firestore
+            .collection('users')
+            .doc(userId)
+            .collection('drinkImages')
+            .doc(drink.id)
+            .set({'imageBytes': base64Encode(fullBytes)});
+      }
+
+      final updatedDrink = drink.copyWith(
+        imageBytes: fullBytes,
+        thumbnailBytes: thumbBytes,
+        hasFullImage: hasFull,
+      );
+
+      // 2. Save drink metadata + compact thumbnail in main drinks collection
       await _firestore
           .collection('users')
           .doc(userId)
           .collection('drinks')
           .doc(drink.id)
-          .set(_toFirestoreMap(drink));
+          .set(_toFirestoreMap(updatedDrink));
+
+      return updatedDrink;
     } catch (e) {
       print('Error saving drink to Firestore: $e');
       rethrow;
     }
   }
 
-  // Delete a drink from Firestore
+  // Silently migrates legacy drinks (full Base64 inside drinks/{id}) to split thumbnail + drinkImages/{id}
+  Future<void> migrateLegacyDrinkImagesInCloud(String userId, List<DrinkModel> drinks) async {
+    final legacyDrinks = drinks.where((d) => d.imageBytes != null && d.thumbnailBytes == null).toList();
+    if (legacyDrinks.isEmpty) return;
+
+    for (final drink in legacyDrinks) {
+      try {
+        final fullBytes = drink.imageBytes!;
+        final thumbBytes = await WebUtils.createThumbnail(
+          fullBytes,
+          maxDimension: 480,
+          quality: 0.74,
+        );
+
+        // Save full image first so nothing can be lost
+        await _firestore
+            .collection('users')
+            .doc(userId)
+            .collection('drinkImages')
+            .doc(drink.id)
+            .set({'imageBytes': base64Encode(fullBytes)});
+
+        // Replace full image on drinks/{id} with compact thumbnail + nameLower
+        await _firestore
+            .collection('users')
+            .doc(userId)
+            .collection('drinks')
+            .doc(drink.id)
+            .update({
+          'thumbnailBytes': base64Encode(thumbBytes),
+          'hasFullImage': true,
+          'nameLower': drink.nameLower,
+          'imageBytes': FieldValue.delete(),
+        });
+      } catch (e) {
+        print('Error migrating legacy drink image ${drink.id}: $e');
+      }
+    }
+  }
+
+  // Delete a drink (and its separated full image) from Firestore
   Future<void> deleteDrinkFromCloud(String userId, String drinkId) async {
     try {
-      await _firestore
-          .collection('users')
-          .doc(userId)
-          .collection('drinks')
-          .doc(drinkId)
-          .delete();
+      await Future.wait([
+        _firestore
+            .collection('users')
+            .doc(userId)
+            .collection('drinks')
+            .doc(drinkId)
+            .delete(),
+        _firestore
+            .collection('users')
+            .doc(userId)
+            .collection('drinkImages')
+            .doc(drinkId)
+            .delete(),
+      ]);
     } catch (e) {
       print('Error deleting drink from Firestore: $e');
       rethrow;
@@ -153,24 +296,30 @@ class StorageService {
   // Helper: Convert DrinkModel to a Firestore-compatible Map
   Map<String, dynamic> _toFirestoreMap(DrinkModel drink) {
     final map = drink.toMap();
-    if (drink.imageBytes != null) {
-      map['imageBytes'] = base64Encode(drink.imageBytes!);
+    // Never embed full imageBytes in drinks/{id} when thumbnailBytes is present
+    map.remove('imageBytes');
+    if (drink.thumbnailBytes != null) {
+      map['thumbnailBytes'] = base64Encode(drink.thumbnailBytes!);
+    } else {
+      map.remove('thumbnailBytes');
     }
     return map;
   }
 
+  Uint8List? _decodeBytes(dynamic val) {
+    if (val is String && val.isNotEmpty) {
+      return base64Decode(val);
+    } else if (val is List<int>) {
+      return Uint8List.fromList(val);
+    }
+    return null;
+  }
+
   // Helper: Convert Firestore Map to DrinkModel
   DrinkModel _fromFirestoreMap(Map<String, dynamic> map) {
-    Uint8List? bytes;
-    final imageVal = map['imageBytes'];
-    if (imageVal is String) {
-      bytes = base64Decode(imageVal);
-    } else if (imageVal is List<int>) {
-      bytes = Uint8List.fromList(imageVal);
-    }
-
     final newMap = Map<String, dynamic>.from(map);
-    newMap['imageBytes'] = bytes;
+    newMap['imageBytes'] = _decodeBytes(map['imageBytes']);
+    newMap['thumbnailBytes'] = _decodeBytes(map['thumbnailBytes']);
     return DrinkModel.fromMap(newMap);
   }
 

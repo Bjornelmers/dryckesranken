@@ -1,9 +1,11 @@
 import 'dart:convert';
-import 'dart:html' as html;
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../../../data/services/web_utils.dart';
 import '../../app_view_model.dart';
 import '../../social/social_view_model.dart';
+import '../../../core/google_logo_icon.dart';
 import '../../../core/theme.dart';
 
 class SettingsView extends StatefulWidget {
@@ -208,12 +210,7 @@ class _SettingsViewState extends State<SettingsView> {
                                     }
                                   }
                                 },
-                                icon: Image.network(
-                                  'https://upload.wikimedia.org/wikipedia/commons/c/c1/Google_%22G%22_logo.svg',
-                                  height: 20,
-                                  width: 20,
-                                  errorBuilder: (_, __, ___) => const Icon(Icons.login),
-                                ),
+                                icon: const GoogleLogoIcon(size: 20),
                                 label: const Text(
                                   'Logga in med Google',
                                   style: TextStyle(fontWeight: FontWeight.bold),
@@ -392,7 +389,7 @@ class _SettingsViewState extends State<SettingsView> {
                             const SizedBox(height: 16),
                             InkWell(
                               onTap: () {
-                                html.window.open('https://aistudio.google.com/app/apikey', '_blank');
+                                WebUtils.openUrl('https://aistudio.google.com/app/apikey');
                               },
                               child: const Text(
                                 'Hämta en gratis Gemini API-nyckel från Google AI Studio',
@@ -490,21 +487,7 @@ class _SettingsViewState extends State<SettingsView> {
                                 minimumSize: const Size.fromHeight(50),
                               ),
                               onPressed: () async {
-                                try {
-                                  if (html.window.navigator.serviceWorker != null) {
-                                    final registrations = await html.window.navigator.serviceWorker!.getRegistrations();
-                                    for (var reg in registrations) {
-                                      await reg.unregister();
-                                    }
-                                  }
-                                } catch (_) {}
-                                try {
-                                  html.window.localStorage.clear();
-                                  html.window.sessionStorage.clear();
-                                } catch (_) {}
-                                
-                                await Future.delayed(const Duration(milliseconds: 300));
-                                html.window.location.href = html.window.location.origin;
+                                await WebUtils.forceReloadApp();
                               },
                               icon: const Icon(Icons.cached),
                               label: const Text('Ladda om och uppdatera appen'),
@@ -598,16 +581,13 @@ class _SettingsViewState extends State<SettingsView> {
   void _exportBackup(AppViewModel viewModel) {
     try {
       final jsonString = viewModel.exportBackupJson();
-      final bytes = utf8.encode(jsonString);
-      final blob = html.Blob([bytes], 'application/json');
-      final url = html.Url.createObjectUrlFromBlob(blob);
-
+      final bytes = Uint8List.fromList(utf8.encode(jsonString));
       final dateStr = DateTime.now().toIso8601String().split('T')[0];
-      html.AnchorElement(href: url)
-        ..setAttribute("download", "dryckesranken_backup_$dateStr.json")
-        ..click();
-
-      html.Url.revokeObjectUrl(url);
+      WebUtils.downloadBytes(
+        bytes,
+        filename: 'dryckesranken_backup_$dateStr.json',
+        mimeType: 'application/json',
+      );
 
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Backup-filen har sparats till din dator!')),
@@ -621,22 +601,12 @@ class _SettingsViewState extends State<SettingsView> {
 
   void _importBackup(AppViewModel viewModel) {
     try {
-      final uploadInput = html.FileUploadInputElement();
-      uploadInput.accept = '.json';
-      uploadInput.click();
-      uploadInput.onChange.listen((e) {
-        final files = uploadInput.files;
-        if (files != null && files.isNotEmpty) {
-          final reader = html.FileReader();
-          reader.readAsText(files[0]);
-          reader.onLoadEnd.listen((e) {
-            final String? resultText = reader.result as String?;
-            if (resultText != null) {
-              _processImport(viewModel, resultText);
-            }
-          });
-        }
-      });
+      WebUtils.pickTextFile(
+        accept: '.json',
+        onLoaded: (resultText) {
+          _processImport(viewModel, resultText);
+        },
+      );
     } catch (e) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Kunde inte läsa filen: $e')),

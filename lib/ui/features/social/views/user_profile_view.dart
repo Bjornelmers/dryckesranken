@@ -306,6 +306,7 @@ class _UserProfileViewState extends State<UserProfileView> {
   }
 
   Widget _buildDrinkCard(BuildContext context, DrinkModel drink) {
+    final cardBytes = drink.cardImageBytes;
     return Card(
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -318,6 +319,7 @@ class _UserProfileViewState extends State<UserProfileView> {
                 initialDrink: drink,
                 isReadOnly: true,
                 friendName: widget.userName,
+                friendUserId: widget.userId,
               ),
             ),
           );
@@ -329,9 +331,9 @@ class _UserProfileViewState extends State<UserProfileView> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  drink.imageBytes != null
+                  cardBytes != null
                       ? Image.memory(
-                          drink.imageBytes!,
+                          cardBytes,
                           fit: BoxFit.cover,
                           cacheWidth: 480,
                           gaplessPlayback: true,

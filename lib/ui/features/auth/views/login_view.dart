@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../app_view_model.dart';
+import '../../../core/google_logo_icon.dart';
 import '../../../core/theme.dart';
 
 class LoginView extends StatelessWidget {
@@ -136,12 +137,7 @@ class LoginView extends StatelessWidget {
                                     width: 20,
                                     child: CircularProgressIndicator(strokeWidth: 2),
                                   )
-                                : Image.network(
-                                    'https://upload.wikimedia.org/wikipedia/commons/c/c1/Google_%22G%22_logo.svg',
-                                    height: 20,
-                                    width: 20,
-                                    errorBuilder: (_, __, ___) => const Icon(Icons.login),
-                                  ),
+                                : const GoogleLogoIcon(size: 20),
                             label: const Text(
                               'Logga in med Google',
                               style: TextStyle(
