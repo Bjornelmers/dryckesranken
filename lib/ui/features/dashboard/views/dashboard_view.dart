@@ -6,6 +6,7 @@ import '../../../core/theme.dart';
 import '../../settings/views/settings_view.dart';
 import '../../details/views/drink_detail_view.dart';
 import '../../ranking/views/add_drink_view.dart';
+import '../../ranking/views/duplicate_review_view.dart';
 import '../../social/social_view_model.dart';
 import '../../social/views/friends_view.dart';
 import '../../social/views/notifications_view.dart';
@@ -243,6 +244,55 @@ class DashboardView extends StatelessWidget {
                 ),
               ),
 
+              // Duplicate Detection Banner
+              if (viewModel.duplicateGroups.isNotEmpty)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 6.0),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: AppTheme.accentGold.withOpacity(0.12),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: AppTheme.accentGold.withOpacity(0.45)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.merge_type, color: AppTheme.accentGold, size: 22),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              '${viewModel.duplicateGroups.length} ${viewModel.duplicateGroups.length == 1 ? "möjlig dubblett" : "möjliga dubbletter"} hittades i din lista',
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: AppTheme.textPrimary,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (context) => const DuplicateReviewView(),
+                                ),
+                              );
+                            },
+                            child: const Text(
+                              'Granska',
+                              style: TextStyle(
+                                color: AppTheme.accentGold,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+
               // Statistics Section
               SliverToBoxAdapter(
                 child: Padding(
@@ -325,7 +375,9 @@ class DashboardView extends StatelessWidget {
         icon: Icons.bookmark_added,
         title: 'Totalt',
         value: '${viewModel.totalDrinks}',
-        subtitle: 'drycker rankade',
+        subtitle: viewModel.totalTastings > viewModel.totalDrinks
+            ? '${viewModel.totalTastings} provningar totalt'
+            : 'drycker rankade',
         color: AppTheme.accentCyan,
       ),
       _StatItem(
@@ -714,6 +766,39 @@ class DashboardView extends StatelessWidget {
                 ),
               ],
             ),
+
+            // Tasting count badge (Positioned at top left when logged multiple times)
+            if (drink.tastingCount > 1)
+              Positioned(
+                top: 8,
+                left: 8,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withOpacity(0.72),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: AppTheme.accentGold.withOpacity(0.6),
+                      width: 1,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.repeat, color: AppTheme.accentGold, size: 11),
+                      const SizedBox(width: 3),
+                      Text(
+                        '×${drink.tastingCount}',
+                        style: const TextStyle(
+                          color: AppTheme.accentGold,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
 
             // Rating Badge (Positioned at top right of the card)
             Positioned(

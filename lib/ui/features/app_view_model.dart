@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../../../data/models/drink_model.dart';
+import '../../../data/models/drink_matching.dart';
 import '../../../data/services/storage_service.dart';
 import '../../../data/services/gemini_service.dart';
 
@@ -34,6 +35,8 @@ class AppViewModel extends ChangeNotifier {
   String? _cachedFavoriteType;
   String? _cachedFavoriteCountry;
   List<String>? _cachedAvailableCountries;
+  List<List<DrinkModel>>? _cachedDuplicateGroups;
+  Set<String> _dismissedDuplicatePairs = {};
 
   AppViewModel(
     this._storageService,
@@ -65,6 +68,7 @@ class AppViewModel extends ChangeNotifier {
 
   void _invalidateDrinksCache() {
     _cachedAvailableCountries = null;
+    _cachedDuplicateGroups = null;
     _invalidateFilterCache();
   }
 
@@ -84,6 +88,7 @@ class AppViewModel extends ChangeNotifier {
 
     await _storageService.init();
     _apiKey = _storageService.getApiKey();
+    _dismissedDuplicatePairs = _storageService.getDismissedDuplicatePairs();
 
     // Listen to Auth State changes reactively (single source of truth, avoids double loads)
     _authSubscription = FirebaseAuth.instance.authStateChanges().listen((User? user) async {
@@ -205,7 +210,11 @@ class AppViewModel extends ChangeNotifier {
       final matchesSearch = query.isEmpty ||
           drink.name.toLowerCase().contains(query) ||
           drink.brand.toLowerCase().contains(query) ||
-          drink.comment.toLowerCase().contains(query);
+          drink.comment.toLowerCase().contains(query) ||
+          drink.effectiveTastings.any((t) =>
+              t.comment.toLowerCase().contains(query) ||
+              (t.location != null && t.location!.toLowerCase().contains(query)) ||
+              (t.companion != null && t.companion!.toLowerCase().contains(query)));
 
       // 2. Apply Type/Category Filter
       final matchesType = _selectedTypeFilter == 'Alla' ||
@@ -214,7 +223,9 @@ class AppViewModel extends ChangeNotifier {
       // 3. Apply Date Range Filter
       bool matchesDate = true;
       if (rangeStart != null && rangeEnd != null) {
-        matchesDate = drink.createdAt.isAfter(rangeStart) && drink.createdAt.isBefore(rangeEnd);
+        matchesDate = drink.effectiveTastings.any(
+          (t) => t.createdAt.isAfter(rangeStart) && t.createdAt.isBefore(rangeEnd),
+        );
       }
 
       // 4. Apply Country Filter
@@ -230,8 +241,19 @@ class AppViewModel extends ChangeNotifier {
   // Raw original drinks list
   List<DrinkModel> get allDrinks => _drinks;
 
+  // Probable duplicate groups across all drinks (memoized)
+  List<List<DrinkModel>> get duplicateGroups {
+    return _cachedDuplicateGroups ??= DrinkMatching.findDuplicateGroups(
+      _drinks,
+      dismissedPairs: _dismissedDuplicatePairs,
+    );
+  }
+
   // Statistics calculation based on filtered list (memoized)
   int get totalDrinks => drinks.length;
+
+  int get totalTastings =>
+      drinks.fold<int>(0, (sum, d) => sum + d.tastingCount);
 
   double get averageRating {
     if (_cachedAverageRating != null) return _cachedAverageRating!;
@@ -474,6 +496,185 @@ class AppViewModel extends ChangeNotifier {
     if (isLoggedIn) {
       await _storageService.cacheCloudDrinks(_currentUser!.uid, _drinks);
     }
+    notifyListeners();
+  }
+
+  /// Finds existing drinks matching [name] and [brand], ranked best match first.
+  List<DrinkModel> findMatchingDrinks(
+    String name,
+    String brand, {
+    String? excludeDrinkId,
+  }) {
+    return DrinkMatching.findMatches(
+      name: name,
+      brand: brand,
+      allDrinks: _drinks,
+      excludeDrinkId: excludeDrinkId,
+    );
+  }
+
+  /// Logs a new tasting on an existing drink and updates its latest rating/date.
+  Future<DrinkModel> addTastingToDrink(
+    String drinkId,
+    TastingEntry entry, {
+    Uint8List? newImageBytes,
+  }) async {
+    final index = _drinks.indexWhere((d) => d.id == drinkId);
+    if (index == -1) {
+      throw Exception('Kunde inte hitta drycken att uppdatera.');
+    }
+    var target = _drinks[index];
+    if (newImageBytes != null) {
+      target = target.copyWith(
+        imageBytes: newImageBytes,
+        thumbnailBytes: null,
+        hasFullImage: true,
+      );
+    }
+    final updated = target.addTasting(entry);
+    await addDrink(updated);
+    return _drinks.firstWhere((d) => d.id == drinkId, orElse: () => updated);
+  }
+
+  /// Updates an existing tasting entry on a drink and re-syncs latest fields.
+  Future<DrinkModel> updateTastingOnDrink(
+    String drinkId,
+    TastingEntry updatedEntry,
+  ) async {
+    final index = _drinks.indexWhere((d) => d.id == drinkId);
+    if (index == -1) {
+      throw Exception('Kunde inte hitta drycken.');
+    }
+    final updated = _drinks[index].updateTasting(updatedEntry);
+    await addDrink(updated);
+    return _drinks.firstWhere((d) => d.id == drinkId, orElse: () => updated);
+  }
+
+  /// Removes a single tasting from a drink, or deletes the drink if it was the last one.
+  Future<void> removeTastingFromDrink(String drinkId, String tastingId) async {
+    final index = _drinks.indexWhere((d) => d.id == drinkId);
+    if (index == -1) return;
+    final drink = _drinks[index];
+    if (drink.tastingCount <= 1) {
+      await deleteDrink(drinkId);
+      return;
+    }
+    final updated = drink.removeTasting(tastingId);
+    await addDrink(updated);
+  }
+
+  /// Merges [duplicates] into [primaryDrink], preserving every tasting occasion
+  /// and keeping redirect stubs in Firestore so old notifications keep working.
+  Future<DrinkModel> mergeDrinks({
+    required DrinkModel primaryDrink,
+    required List<DrinkModel> duplicates,
+  }) async {
+    final toMerge = duplicates.where((d) => d.id != primaryDrink.id).toList();
+    if (toMerge.isEmpty) return primaryDrink;
+
+    final seenTastingIds = <String>{};
+    final combinedTastings = <TastingEntry>[];
+    for (final d in [primaryDrink, ...toMerge]) {
+      for (final t in d.effectiveTastings) {
+        if (seenTastingIds.add(t.id)) {
+          combinedTastings.add(t);
+        }
+      }
+    }
+
+    var base = primaryDrink;
+    // Adopt an image if primaryDrink has none
+    if (base.cardImageBytes == null) {
+      for (final dup in toMerge) {
+        Uint8List? bytes = dup.fullImageBytes;
+        if (bytes == null && dup.hasFullImage && isLoggedIn) {
+          bytes = await _storageService.getDrinkFullImageFromCloud(
+            _currentUser!.uid,
+            dup.id,
+          );
+        }
+        if (bytes != null) {
+          base = base.copyWith(
+            imageBytes: bytes,
+            thumbnailBytes: dup.thumbnailBytes,
+            hasFullImage: true,
+          );
+          break;
+        }
+      }
+    }
+
+    // Fill missing metadata from duplicates if primary lacks them
+    String? country = base.country;
+    String scannedDesc = base.scannedDescription;
+    double abv = base.abv;
+    for (final dup in toMerge) {
+      if ((country == null || country.trim().isEmpty) &&
+          dup.country != null &&
+          dup.country!.trim().isNotEmpty) {
+        country = dup.country;
+      }
+      if (scannedDesc.trim().isEmpty && dup.scannedDescription.trim().isNotEmpty) {
+        scannedDesc = dup.scannedDescription;
+      }
+      if (abv <= 0 && dup.abv > 0) {
+        abv = dup.abv;
+      }
+    }
+
+    base = base.copyWith(
+      country: country,
+      scannedDescription: scannedDesc,
+      abv: abv,
+    );
+
+    final merged = base.withTastings(combinedTastings);
+    final saved = isLoggedIn
+        ? await _storageService.saveDrinkToCloud(_currentUser!.uid, merged)
+        : await (() async {
+            await _storageService.saveDrink(merged);
+            return merged;
+          })();
+
+    for (final dup in toMerge) {
+      if (isLoggedIn) {
+        await _storageService.markDrinkMergedInCloud(
+          _currentUser!.uid,
+          dup.id,
+          saved.id,
+        );
+      } else {
+        await _storageService.deleteDrink(dup.id);
+      }
+      _drinks.removeWhere((d) => d.id == dup.id);
+    }
+
+    final idx = _drinks.indexWhere((d) => d.id == saved.id);
+    if (idx != -1) {
+      _drinks[idx] = saved;
+    } else {
+      _drinks.insert(0, saved);
+    }
+    _drinks.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    _invalidateDrinksCache();
+    if (isLoggedIn) {
+      await _storageService.cacheCloudDrinks(_currentUser!.uid, _drinks);
+    }
+    notifyListeners();
+    return saved;
+  }
+
+  /// Dismisses a duplicate group so it is no longer flagged automatically.
+  Future<void> dismissDuplicateGroup(List<DrinkModel> group) async {
+    for (var i = 0; i < group.length; i++) {
+      for (var j = i + 1; j < group.length; j++) {
+        _dismissedDuplicatePairs.add(
+          DrinkMatching.pairKey(group[i].id, group[j].id),
+        );
+      }
+    }
+    _cachedDuplicateGroups = null;
+    await _storageService.saveDismissedDuplicatePairs(_dismissedDuplicatePairs);
     notifyListeners();
   }
 

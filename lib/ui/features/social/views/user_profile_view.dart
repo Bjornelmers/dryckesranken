@@ -339,6 +339,26 @@ class _UserProfileViewState extends State<UserProfileView> {
                           gaplessPlayback: true,
                         )
                       : Container(color: AppTheme.surfaceColor, child: const Icon(Icons.sports_bar, size: 40, color: AppTheme.textSecondary)),
+                  if (drink.tastingCount > 1)
+                    Positioned(
+                      top: 8,
+                      left: 8,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withOpacity(0.72),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          '×${drink.tastingCount}',
+                          style: const TextStyle(
+                            color: AppTheme.accentGold,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ),
+                    ),
                   Positioned(
                     top: 8,
                     right: 8,

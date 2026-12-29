@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:ranking_app/data/models/drink_model.dart';
 import '../../ranking/views/add_drink_view.dart';
+import '../../ranking/views/duplicate_review_view.dart';
 import '../../app_view_model.dart';
 import '../../social/social_view_model.dart';
 import '../../../core/theme.dart';
@@ -153,10 +154,38 @@ class _DrinkDetailViewState extends State<DrinkDetailView> {
                   if (canEdit) ...[
                     IconButton(
                       icon: const Icon(Icons.edit_outlined, color: Colors.white),
+                      tooltip: 'Redigera dryck',
                       onPressed: () => _editDrink(context, fullDrink),
                     ),
+                    if (viewModel.allDrinks.length > 1)
+                      IconButton(
+                        icon: const Icon(Icons.merge_type, color: Colors.white),
+                        tooltip: 'Slå ihop med annan dryck',
+                        onPressed: () async {
+                          final merged = await showManualMergeSheet(context, fullDrink);
+                          if (merged != null && context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Slogs ihop till "${merged.name}" (${merged.tastingCount} provningar)!',
+                                ),
+                                backgroundColor: AppTheme.ratingGreen,
+                              ),
+                            );
+                            if (merged.id != widget.drinkId) {
+                              Navigator.pushReplacement(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (context) => DrinkDetailView(drinkId: merged.id),
+                                ),
+                              );
+                            }
+                          }
+                        },
+                      ),
                     IconButton(
                       icon: const Icon(Icons.delete_outline, color: Colors.white),
+                      tooltip: 'Ta bort dryck',
                       onPressed: () => _confirmDelete(context, viewModel, drink.name),
                     ),
                   ],
@@ -340,7 +369,37 @@ class _DrinkDetailViewState extends State<DrinkDetailView> {
                                         color: AppTheme.accentGold,
                                       ),
                                     ),
-                                    if (!hasAlreadyRated) ...[
+                                    if (!widget.isReadOnly && canEdit) ...[
+                                      const SizedBox(height: 18),
+                                      ElevatedButton.icon(
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor: AppTheme.accentGold,
+                                          foregroundColor: Colors.black,
+                                          minimumSize: const Size.fromHeight(46),
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(12),
+                                          ),
+                                        ),
+                                        onPressed: () {
+                                          Navigator.push(
+                                            context,
+                                            MaterialPageRoute(
+                                              builder: (context) => AddDrinkView(
+                                                addTastingToDrink: fullDrink,
+                                              ),
+                                            ),
+                                          );
+                                        },
+                                        icon: const Icon(Icons.add_circle_outline, size: 20),
+                                        label: const Text(
+                                          'Logga ny provning',
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 15,
+                                          ),
+                                        ),
+                                      ),
+                                    ] else if (widget.isReadOnly && !hasAlreadyRated) ...[
                                       const SizedBox(height: 24),
                                       ElevatedButton.icon(
                                         style: ElevatedButton.styleFrom(
@@ -363,43 +422,90 @@ class _DrinkDetailViewState extends State<DrinkDetailView> {
                                           style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                                         ),
                                       ),
+                                    ] else if (widget.isReadOnly && matchingOwnDrink != null) ...[
+                                      const SizedBox(height: 18),
+                                      ElevatedButton.icon(
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor: AppTheme.accentGold,
+                                          foregroundColor: Colors.black,
+                                          minimumSize: const Size.fromHeight(46),
+                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                        ),
+                                        onPressed: () {
+                                          Navigator.push(
+                                            context,
+                                            MaterialPageRoute(
+                                              builder: (context) => AddDrinkView(
+                                                addTastingToDrink: matchingOwnDrink,
+                                              ),
+                                            ),
+                                          );
+                                        },
+                                        icon: const Icon(Icons.add_circle_outline, size: 20),
+                                        label: const Text(
+                                          'Logga ny provning',
+                                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                                        ),
+                                      ),
                                     ],
                                   ],
                                 ),
                               ),
                               const SizedBox(width: 16),
                               // Glowing rating circle
-                              Container(
-                                height: 70,
-                                width: 70,
-                                decoration: BoxDecoration(
-                                  color: AppTheme.getRatingColor(drink.rating),
-                                  shape: BoxShape.circle,
-                                  boxShadow: AppTheme.glowShadow(AppTheme.getRatingColor(drink.rating)),
-                                ),
-                                child: Center(
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Text(
-                                        drink.rating.toStringAsFixed(1),
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 22,
-                                          fontWeight: FontWeight.w900,
-                                        ),
+                              Column(
+                                children: [
+                                  Container(
+                                    height: 70,
+                                    width: 70,
+                                    decoration: BoxDecoration(
+                                      color: AppTheme.getRatingColor(drink.rating),
+                                      shape: BoxShape.circle,
+                                      boxShadow: AppTheme.glowShadow(AppTheme.getRatingColor(drink.rating)),
+                                    ),
+                                    child: Center(
+                                      child: Column(
+                                        mainAxisAlignment: MainAxisAlignment.center,
+                                        children: [
+                                          Text(
+                                            drink.rating.toStringAsFixed(1),
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 22,
+                                              fontWeight: FontWeight.w900,
+                                            ),
+                                          ),
+                                          const Text(
+                                            'av 10',
+                                            style: TextStyle(
+                                              color: Colors.white70,
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ],
                                       ),
-                                      const Text(
-                                        'av 10',
-                                        style: TextStyle(
-                                          color: Colors.white70,
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                    ],
+                                    ),
                                   ),
-                                ),
+                                  if (drink.tastingCount > 1) ...[
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      'Senaste (${drink.tastingCount}x)',
+                                      style: const TextStyle(
+                                        color: AppTheme.accentGold,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                    Text(
+                                      'Snitt ${drink.averageTastingRating}',
+                                      style: const TextStyle(
+                                        color: AppTheme.textSecondary,
+                                        fontSize: 11,
+                                      ),
+                                    ),
+                                  ],
+                                ],
                               ),
                             ],
                           ),
@@ -486,6 +592,17 @@ class _DrinkDetailViewState extends State<DrinkDetailView> {
                             ),
                           ],
                           const SizedBox(height: 28),
+
+                          // Tasting history section when multiple tastings are logged
+                          if (drink.tastingCount > 1) ...[
+                            _buildTastingsHistorySection(
+                              context,
+                              viewModel,
+                              fullDrink,
+                              canEdit: canEdit,
+                            ),
+                            const SizedBox(height: 28),
+                          ],
 
                           // AI label description section
                           if (drink.scannedDescription.isNotEmpty) ...[
@@ -599,7 +716,9 @@ class _DrinkDetailViewState extends State<DrinkDetailView> {
                                                    crossAxisAlignment: CrossAxisAlignment.start,
                                                    children: [
                                                      Text(
-                                                       'Du gav denna dryck ${matchingOwnDrink.rating.toStringAsFixed(1)} / 10 ⭐',
+                                                       matchingOwnDrink.tastingCount > 1
+                                                           ? 'Senaste: ${matchingOwnDrink.rating.toStringAsFixed(1)} / 10 ⭐ (${matchingOwnDrink.tastingCount} provningar)'
+                                                           : 'Du gav denna dryck ${matchingOwnDrink.rating.toStringAsFixed(1)} / 10 ⭐',
                                                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                                                      ),
                                                      if (matchingOwnDrink.comment.isNotEmpty) ...[
@@ -741,6 +860,226 @@ class _DrinkDetailViewState extends State<DrinkDetailView> {
               ),
             ],
           ),
+        );
+      },
+    );
+  }
+
+  Widget _buildTastingsHistorySection(
+    BuildContext context,
+    AppViewModel viewModel,
+    DrinkModel drink, {
+    required bool canEdit,
+  }) {
+    final tastings = drink.effectiveTastings;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              'Provningshistorik (${tastings.length})',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            Text(
+              'Snitt: ${drink.averageTastingRating} / 10',
+              style: const TextStyle(
+                color: AppTheme.accentGold,
+                fontWeight: FontWeight.bold,
+                fontSize: 13,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        ...List.generate(tastings.length, (index) {
+          final t = tastings[index];
+          final isLatest = index == 0;
+          return Card(
+            margin: const EdgeInsets.only(bottom: 10),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: AppTheme.getRatingColor(t.rating),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          t.rating.toStringAsFixed(1),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w900,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Text(
+                        '${t.createdAt.day}/${t.createdAt.month} - ${t.createdAt.year}',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                          color: AppTheme.textPrimary,
+                        ),
+                      ),
+                      if (isLatest) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: AppTheme.accentGold.withOpacity(0.18),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: const Text(
+                            'Senaste',
+                            style: TextStyle(
+                              color: AppTheme.accentGold,
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                      const Spacer(),
+                      if (canEdit) ...[
+                        IconButton(
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(),
+                          icon: const Icon(
+                            Icons.edit_outlined,
+                            size: 18,
+                            color: AppTheme.textSecondary,
+                          ),
+                          tooltip: 'Redigera provning',
+                          onPressed: () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (context) => AddDrinkView(
+                                  drinkToEdit: drink,
+                                  tastingToEdit: t,
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                        const SizedBox(width: 12),
+                        IconButton(
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(),
+                          icon: const Icon(
+                            Icons.delete_outline,
+                            size: 18,
+                            color: AppTheme.ratingRed,
+                          ),
+                          tooltip: 'Ta bort provning',
+                          onPressed: () => _confirmDeleteTasting(
+                            context,
+                            viewModel,
+                            drink,
+                            t,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  if (t.comment.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      '"${t.comment}"',
+                      style: const TextStyle(
+                        fontStyle: FontStyle.italic,
+                        color: AppTheme.textPrimary,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ],
+                  if ((t.location != null && t.location!.isNotEmpty) ||
+                      (t.companion != null && t.companion!.isNotEmpty)) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 4,
+                      children: [
+                        if (t.location != null && t.location!.isNotEmpty)
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.location_on, size: 13, color: AppTheme.accentGold),
+                              const SizedBox(width: 4),
+                              Text(
+                                t.location!,
+                                style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                              ),
+                            ],
+                          ),
+                        if (t.companion != null && t.companion!.isNotEmpty)
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.people, size: 13, color: AppTheme.accentGold),
+                              const SizedBox(width: 4),
+                              Text(
+                                t.companion!,
+                                style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                              ),
+                            ],
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        }),
+      ],
+    );
+  }
+
+  void _confirmDeleteTasting(
+    BuildContext context,
+    AppViewModel viewModel,
+    DrinkModel drink,
+    TastingEntry tasting,
+  ) {
+    showDialog(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          title: const Text('Ta bort provning?'),
+          content: Text(
+            'Vill du ta bort provningen från ${tasting.createdAt.day}/${tasting.createdAt.month} ${tasting.createdAt.year}?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Avbryt'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Theme.of(context).colorScheme.error,
+                foregroundColor: AppTheme.textPrimary,
+              ),
+              onPressed: () async {
+                Navigator.pop(ctx);
+                await viewModel.removeTastingFromDrink(drink.id, tasting.id);
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Provningen har tagits bort.')),
+                  );
+                }
+              },
+              child: const Text('Ta bort'),
+            ),
+          ],
         );
       },
     );

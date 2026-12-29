@@ -8,12 +8,15 @@ import 'package:provider/provider.dart';
 import 'package:ranking_app/data/models/drink_model.dart';
 import 'package:ranking_app/data/services/web_utils.dart';
 import 'package:ranking_app/ui/core/theme.dart';
+import '../widgets/duplicate_match_card.dart';
 import '../../app_view_model.dart';
 import '../../social/social_view_model.dart';
 
 class AddDrinkView extends StatefulWidget {
   final DrinkModel? drinkToEdit;
   final DrinkModel? prefillDrink;
+  final DrinkModel? addTastingToDrink;
+  final TastingEntry? tastingToEdit;
   final ImageSource? initialSource;
   final bool skipScan;
   final Uint8List? initialImageBytes;
@@ -22,6 +25,8 @@ class AddDrinkView extends StatefulWidget {
     super.key,
     this.drinkToEdit,
     this.prefillDrink,
+    this.addTastingToDrink,
+    this.tastingToEdit,
     this.initialSource,
     this.skipScan = false,
     this.initialImageBytes,
@@ -45,6 +50,11 @@ class _AddDrinkViewState extends State<AddDrinkView> with SingleTickerProviderSt
   bool _isSaving = false;
   bool _isAutoLaunching = false; // true while auto-triggering picker from initialSource
   String _errorMessage = '';
+  bool _didPickNewImage = false;
+  List<DrinkModel> _matchedDrinks = [];
+  DrinkModel? _selectedMatch;
+  DuplicateSaveAction _duplicateAction = DuplicateSaveAction.addTasting;
+  bool _updateExistingPhoto = false;
 
   // Scan result controllers
   final _formKey = GlobalKey<FormState>();
@@ -135,23 +145,38 @@ class _AddDrinkViewState extends State<AddDrinkView> with SingleTickerProviderSt
         }
       });
 
-    // Pre-populate if editing or prefilling from friend's review
+    // Pre-populate if editing, adding a tasting, or prefilling from friend's review
     if (widget.drinkToEdit != null) {
       final drink = widget.drinkToEdit!;
+      final tasting = widget.tastingToEdit ?? drink.effectiveTastings.first;
       _imageBytes = drink.fullImageBytes;
       _hasScanned = true;
       _nameController.text = drink.name;
       _brandController.text = drink.brand;
       _abvController.text = drink.abv.toString();
       _descriptionController.text = drink.scannedDescription;
-      _commentController.text = drink.comment;
+      _commentController.text = tasting.comment;
       _typeController.text = drink.type;
-      _rating = drink.rating;
-      _locationController.text = drink.location ?? '';
-      _companionController.text = drink.companion ?? '';
-      _companionUid = drink.companionUid;
+      _rating = tasting.rating;
+      _locationController.text = tasting.location ?? '';
+      _companionController.text = tasting.companion ?? '';
+      _companionUid = tasting.companionUid;
       _countryController.text = drink.country ?? '';
-      _selectedDate = drink.createdAt;
+      _selectedDate = tasting.createdAt;
+      _selectedMainCategory = drink.mainCategory ?? 'Öl';
+    } else if (widget.addTastingToDrink != null) {
+      final drink = widget.addTastingToDrink!;
+      _imageBytes = drink.fullImageBytes;
+      _hasScanned = true;
+      _nameController.text = drink.name;
+      _brandController.text = drink.brand;
+      _abvController.text = drink.abv.toString();
+      _descriptionController.text = drink.scannedDescription;
+      _typeController.text = drink.type;
+      _commentController.text = '';
+      _rating = 5.0;
+      _countryController.text = drink.country ?? '';
+      _selectedDate = DateTime.now();
       _selectedMainCategory = drink.mainCategory ?? 'Öl';
     } else if (widget.prefillDrink != null) {
       final drink = widget.prefillDrink!;
@@ -174,6 +199,13 @@ class _AddDrinkViewState extends State<AddDrinkView> with SingleTickerProviderSt
       _selectedMainCategory = 'Öl';
     }
 
+    _nameController.addListener(_refreshMatches);
+    _brandController.addListener(_refreshMatches);
+
+    if (widget.prefillDrink != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _refreshMatches());
+    }
+
     if (widget.initialImageBytes != null) {
       _imageBytes = widget.initialImageBytes;
       _hasScanned = false;
@@ -193,6 +225,8 @@ class _AddDrinkViewState extends State<AddDrinkView> with SingleTickerProviderSt
 
   @override
   void dispose() {
+    _nameController.removeListener(_refreshMatches);
+    _brandController.removeListener(_refreshMatches);
     _animationController.dispose();
     _nameController.dispose();
     _brandController.dispose();
@@ -227,11 +261,13 @@ class _AddDrinkViewState extends State<AddDrinkView> with SingleTickerProviderSt
         if (widget.skipScan) {
           setState(() {
             _imageBytes = bytes;
+            _didPickNewImage = true;
             _hasScanned = true;
           });
         } else {
           setState(() {
             _imageBytes = bytes;
+            _didPickNewImage = true;
             _hasScanned = false;
           });
           _runLabelScan();
@@ -337,6 +373,7 @@ class _AddDrinkViewState extends State<AddDrinkView> with SingleTickerProviderSt
         _scanStatus = '';
         _hasScanned = true;
       });
+      _refreshMatches();
     } catch (e) {
       setState(() {
         _isScanning = false;
@@ -349,11 +386,52 @@ class _AddDrinkViewState extends State<AddDrinkView> with SingleTickerProviderSt
     }
   }
 
+  void _refreshMatches() {
+    if (!mounted) return;
+    if (widget.drinkToEdit != null || widget.addTastingToDrink != null) return;
+
+    final viewModel = Provider.of<AppViewModel>(context, listen: false);
+    final matches = viewModel.findMatchingDrinks(
+      _nameController.text,
+      _brandController.text,
+    );
+
+    final prevId = _selectedMatch?.id;
+    DrinkModel? nextSelected;
+    if (matches.isNotEmpty) {
+      nextSelected = matches.firstWhere(
+        (m) => m.id == prevId,
+        orElse: () => matches.first,
+      );
+    }
+
+    final shouldUpdatePhoto =
+        nextSelected != null && nextSelected.cardImageBytes == null && _imageBytes != null;
+
+    setState(() {
+      _matchedDrinks = matches;
+      _selectedMatch = nextSelected;
+      if (prevId != nextSelected?.id) {
+        _duplicateAction = DuplicateSaveAction.addTasting;
+        _updateExistingPhoto = shouldUpdatePhoto;
+      }
+    });
+  }
+
   // Save the drink entry
   Future<void> _saveDrink() async {
     if (_isSaving) return;
     if (!_formKey.currentState!.validate()) return;
-    if (_imageBytes == null) return;
+
+    final isEditing = widget.drinkToEdit != null;
+    final isExplicitAddTasting = widget.addTastingToDrink != null;
+
+    if (_imageBytes == null && !isEditing && !isExplicitAddTasting) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Lägg till en bild på drycken först.')),
+      );
+      return;
+    }
 
     setState(() {
       _isSaving = true;
@@ -361,44 +439,149 @@ class _AddDrinkViewState extends State<AddDrinkView> with SingleTickerProviderSt
 
     try {
       final abv = double.tryParse(_abvController.text.replaceAll(',', '.')) ?? 0.0;
-      
-      final isEditing = widget.drinkToEdit != null;
-      final drink = DrinkModel(
-        id: isEditing ? widget.drinkToEdit!.id : DateTime.now().microsecondsSinceEpoch.toString(),
-        name: _nameController.text.trim(),
-        brand: _brandController.text.trim(),
-        type: _typeController.text.trim(),
-        abv: abv,
-        rating: _rating,
-        comment: _commentController.text.trim(),
-        imageBytes: _imageBytes,
-        scannedDescription: _descriptionController.text.trim(),
-        createdAt: _selectedDate,
-        location: _locationController.text.trim(),
-        companion: _companionController.text.trim(),
-        companionUid: _companionUid,
-        country: _countryController.text.trim(),
-        mainCategory: _selectedMainCategory,
-      );
-
       final viewModel = Provider.of<AppViewModel>(context, listen: false);
-      await viewModel.addDrink(drink);
 
-      final oldDrink = widget.drinkToEdit;
-      final isNew = oldDrink == null;
-      final ratingChanged = !isNew && drink.rating != oldDrink.rating;
-      final companionAdded = (_companionUid != null && _companionUid!.isNotEmpty) &&
-          (isNew || _companionUid != oldDrink.companionUid);
+      late DrinkModel savedDrink;
+      bool shouldNotifyRating = false;
+      bool shouldNotifyCompanion = false;
+      String successMessage = '';
+
+      if (isExplicitAddTasting) {
+        final target = widget.addTastingToDrink!;
+        final entry = TastingEntry(
+          id: DateTime.now().microsecondsSinceEpoch.toString(),
+          rating: _rating,
+          comment: _commentController.text.trim(),
+          createdAt: _selectedDate,
+          location: _locationController.text.trim(),
+          companion: _companionController.text.trim(),
+          companionUid: _companionUid,
+        );
+        savedDrink = await viewModel.addTastingToDrink(
+          target.id,
+          entry,
+          newImageBytes: _didPickNewImage ? _imageBytes : null,
+        );
+        shouldNotifyRating = true;
+        shouldNotifyCompanion = _companionUid != null && _companionUid!.isNotEmpty;
+        successMessage = 'Ny provning sparad för ${savedDrink.name}!';
+      } else if (isEditing) {
+        final oldDrink = widget.drinkToEdit!;
+        final oldTasting = widget.tastingToEdit ?? oldDrink.effectiveTastings.first;
+        final updatedTasting = oldTasting.copyWith(
+          rating: _rating,
+          comment: _commentController.text.trim(),
+          createdAt: _selectedDate,
+          location: _locationController.text.trim(),
+          companion: _companionController.text.trim(),
+          companionUid: _companionUid,
+        );
+        var updatedDrink = oldDrink.copyWith(
+          name: _nameController.text.trim(),
+          brand: _brandController.text.trim(),
+          type: _typeController.text.trim(),
+          abv: abv,
+          scannedDescription: _descriptionController.text.trim(),
+          country: _countryController.text.trim(),
+          mainCategory: _selectedMainCategory,
+          imageBytes: _didPickNewImage ? _imageBytes : oldDrink.imageBytes,
+          thumbnailBytes: _didPickNewImage ? null : oldDrink.thumbnailBytes,
+          hasFullImage: _didPickNewImage ? (_imageBytes != null) : oldDrink.hasFullImage,
+        );
+        updatedDrink = updatedDrink.updateTasting(updatedTasting);
+        await viewModel.addDrink(updatedDrink);
+        savedDrink = updatedDrink;
+        shouldNotifyRating = savedDrink.rating != oldDrink.rating;
+        shouldNotifyCompanion = (_companionUid != null && _companionUid!.isNotEmpty) &&
+            (_companionUid != oldTasting.companionUid);
+        successMessage = widget.tastingToEdit != null
+            ? 'Provningen har uppdaterats!'
+            : '${savedDrink.name} har uppdaterats!';
+      } else if (_matchedDrinks.isNotEmpty &&
+          _selectedMatch != null &&
+          _duplicateAction != DuplicateSaveAction.createSeparate) {
+        final target = _selectedMatch!;
+        if (_duplicateAction == DuplicateSaveAction.addTasting) {
+          final entry = TastingEntry(
+            id: DateTime.now().microsecondsSinceEpoch.toString(),
+            rating: _rating,
+            comment: _commentController.text.trim(),
+            createdAt: _selectedDate,
+            location: _locationController.text.trim(),
+            companion: _companionController.text.trim(),
+            companionUid: _companionUid,
+          );
+          savedDrink = await viewModel.addTastingToDrink(
+            target.id,
+            entry,
+            newImageBytes: _updateExistingPhoto ? _imageBytes : null,
+          );
+          shouldNotifyRating = true;
+          shouldNotifyCompanion = _companionUid != null && _companionUid!.isNotEmpty;
+          successMessage = 'Ny provning tillagd på ${savedDrink.name}!';
+        } else {
+          // replaceLatest
+          final latest = target.effectiveTastings.first;
+          final replaced = latest.copyWith(
+            rating: _rating,
+            comment: _commentController.text.trim(),
+            createdAt: _selectedDate,
+            location: _locationController.text.trim(),
+            companion: _companionController.text.trim(),
+            companionUid: _companionUid,
+          );
+          var updated = target;
+          if (_updateExistingPhoto && _imageBytes != null) {
+            updated = updated.copyWith(
+              imageBytes: _imageBytes,
+              thumbnailBytes: null,
+              hasFullImage: true,
+            );
+          }
+          updated = updated.updateTasting(replaced);
+          await viewModel.addDrink(updated);
+          savedDrink = updated;
+          shouldNotifyRating = savedDrink.rating != target.rating;
+          shouldNotifyCompanion = (_companionUid != null && _companionUid!.isNotEmpty) &&
+              (_companionUid != latest.companionUid);
+          successMessage = 'Senaste betyget för ${savedDrink.name} uppdaterades!';
+        }
+      } else {
+        final drinkId = DateTime.now().microsecondsSinceEpoch.toString();
+        final drink = DrinkModel(
+          id: drinkId,
+          name: _nameController.text.trim(),
+          brand: _brandController.text.trim(),
+          type: _typeController.text.trim(),
+          abv: abv,
+          rating: _rating,
+          comment: _commentController.text.trim(),
+          imageBytes: _imageBytes,
+          scannedDescription: _descriptionController.text.trim(),
+          createdAt: _selectedDate,
+          location: _locationController.text.trim(),
+          companion: _companionController.text.trim(),
+          companionUid: _companionUid,
+          country: _countryController.text.trim(),
+          mainCategory: _selectedMainCategory,
+        );
+        await viewModel.addDrink(drink);
+        savedDrink = drink;
+        shouldNotifyRating = true;
+        shouldNotifyCompanion = _companionUid != null && _companionUid!.isNotEmpty;
+        successMessage = '${savedDrink.name} sparades framgångsrikt!';
+      }
 
       try {
         final socialVm = Provider.of<SocialViewModel>(context, listen: false);
-        
-        if (isNew || ratingChanged) {
-          await socialVm.notifyFriendsOfRating(drink);
+        if (shouldNotifyRating) {
+          await socialVm.notifyFriendsOfRating(savedDrink);
         }
-        
-        if (companionAdded) {
-          await socialVm.notifyCompanionOfDrink(targetCompanionUid: _companionUid!, drink: drink);
+        if (shouldNotifyCompanion) {
+          await socialVm.notifyCompanionOfDrink(
+            targetCompanionUid: _companionUid!,
+            drink: savedDrink,
+          );
         }
       } catch (socialError) {
         print('Could not send companion/friend notifications (likely offline): $socialError');
@@ -407,9 +590,7 @@ class _AddDrinkViewState extends State<AddDrinkView> with SingleTickerProviderSt
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(isEditing
-                ? '${drink.name} har uppdaterats!'
-                : '${drink.name} sparades framgångsrikt!'),
+            content: Text(successMessage),
             backgroundColor: AppTheme.ratingGreen,
           ),
         );
@@ -436,7 +617,15 @@ class _AddDrinkViewState extends State<AddDrinkView> with SingleTickerProviderSt
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.drinkToEdit != null ? 'Redigera Dryck' : 'Ranka Ny Dryck'),
+        title: Text(
+          widget.tastingToEdit != null
+              ? 'Redigera provning'
+              : widget.drinkToEdit != null
+                  ? 'Redigera Dryck'
+                  : widget.addTastingToDrink != null
+                      ? 'Logga ny provning'
+                      : 'Ranka Ny Dryck',
+        ),
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 10.0),
@@ -727,6 +916,59 @@ class _AddDrinkViewState extends State<AddDrinkView> with SingleTickerProviderSt
                         ),
                         const SizedBox(height: 24),
 
+                        if (widget.addTastingToDrink != null)
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 20),
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: AppTheme.accentGold.withOpacity(0.1),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: AppTheme.accentGold.withOpacity(0.4),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.repeat, color: AppTheme.accentGold),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Text(
+                                    'Loggar en ny provning av ${widget.addTastingToDrink!.name} (${widget.addTastingToDrink!.tastingCount} tidigare). Senaste betyget på kortet uppdateras till detta.',
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      color: AppTheme.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          )
+                        else if (_matchedDrinks.isNotEmpty && _selectedMatch != null)
+                          DuplicateMatchCard(
+                            matches: _matchedDrinks,
+                            selectedMatch: _selectedMatch!,
+                            selectedAction: _duplicateAction,
+                            updatePhoto: _updateExistingPhoto,
+                            showPhotoToggle: _imageBytes != null,
+                            onSelectMatch: (m) {
+                              setState(() {
+                                _selectedMatch = m;
+                                _updateExistingPhoto =
+                                    m.cardImageBytes == null && _imageBytes != null;
+                              });
+                            },
+                            onSelectAction: (action) {
+                              setState(() {
+                                _duplicateAction = action;
+                              });
+                            },
+                            onToggleUpdatePhoto: (val) {
+                              setState(() {
+                                _updateExistingPhoto = val;
+                              });
+                            },
+                          ),
+
                         // Rating Slider card
                         Text(
                           ' Betygsätt & Recensera',
@@ -911,7 +1153,18 @@ class _AddDrinkViewState extends State<AddDrinkView> with SingleTickerProviderSt
                                     strokeWidth: 2,
                                   ),
                                 )
-                              : const Text('Spara recension'),
+                              : Text(
+                                  widget.addTastingToDrink != null ||
+                                          (_matchedDrinks.isNotEmpty &&
+                                              _duplicateAction == DuplicateSaveAction.addTasting)
+                                      ? 'Spara ny provning'
+                                      : widget.drinkToEdit != null ||
+                                              (_matchedDrinks.isNotEmpty &&
+                                                  _duplicateAction ==
+                                                      DuplicateSaveAction.replaceLatest)
+                                          ? 'Uppdatera ranking'
+                                          : 'Spara recension',
+                                ),
                         ),
                         const SizedBox(height: 40),
                       ],

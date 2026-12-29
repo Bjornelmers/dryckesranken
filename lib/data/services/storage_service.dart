@@ -10,6 +10,7 @@ class StorageService {
   static const String _settingsBoxName = 'settings_box';
   static const String _cloudCacheBoxName = 'cloud_drinks_cache_box';
   static const String _apiKeyField = 'gemini_api_key';
+  static const String _dismissedDuplicatePairsField = 'dismissed_duplicate_pairs';
 
   late Box _drinksBox;
   late Box _settingsBox;
@@ -108,7 +109,9 @@ class StorageService {
           .orderBy('createdAt', descending: true)
           .get();
 
-      return querySnapshot.docs.map((doc) {
+      return querySnapshot.docs
+          .where((doc) => doc.data()['mergedIntoDrinkId'] == null)
+          .map((doc) {
         return _fromFirestoreMap(doc.data());
       }).toList();
     } catch (e) {
@@ -117,8 +120,12 @@ class StorageService {
     }
   }
 
-  // Get a single drink from Firestore
-  Future<DrinkModel?> getDrinkFromCloud(String userId, String drinkId) async {
+  // Get a single drink from Firestore (following merge redirects if any)
+  Future<DrinkModel?> getDrinkFromCloud(
+    String userId,
+    String drinkId, {
+    int depth = 0,
+  }) async {
     try {
       final doc = await _firestore
           .collection('users')
@@ -127,7 +134,12 @@ class StorageService {
           .doc(drinkId)
           .get();
       if (doc.exists && doc.data() != null) {
-        return _fromFirestoreMap(doc.data()!);
+        final data = doc.data()!;
+        final mergedIntoId = data['mergedIntoDrinkId'] as String?;
+        if (mergedIntoId != null && mergedIntoId.isNotEmpty && depth < 3) {
+          return getDrinkFromCloud(userId, mergedIntoId, depth: depth + 1);
+        }
+        return _fromFirestoreMap(data);
       }
       return null;
     } catch (e) {
@@ -263,6 +275,39 @@ class StorageService {
     }
   }
 
+  /// Replaces a merged duplicate doc with a lightweight redirect stub so
+  /// existing friend notifications pointing to [duplicateDrinkId] still open
+  /// [targetDrinkId], while excluding the stub from list and friend queries.
+  Future<void> markDrinkMergedInCloud(
+    String userId,
+    String duplicateDrinkId,
+    String targetDrinkId,
+  ) async {
+    try {
+      await Future.wait([
+        _firestore
+            .collection('users')
+            .doc(userId)
+            .collection('drinks')
+            .doc(duplicateDrinkId)
+            .set({
+          'id': duplicateDrinkId,
+          'mergedIntoDrinkId': targetDrinkId,
+          'mergedAt': DateTime.now().toIso8601String(),
+        }),
+        _firestore
+            .collection('users')
+            .doc(userId)
+            .collection('drinkImages')
+            .doc(duplicateDrinkId)
+            .delete(),
+      ]);
+    } catch (e) {
+      print('Error marking drink as merged in Firestore: $e');
+      rethrow;
+    }
+  }
+
   // Save API Key to Firestore
   Future<void> saveApiKeyToCloud(String userId, String apiKey) async {
     try {
@@ -337,6 +382,18 @@ class StorageService {
       return key.trim();
     }
     return null;
+  }
+
+  Set<String> getDismissedDuplicatePairs() {
+    final raw = _settingsBox.get(_dismissedDuplicatePairsField);
+    if (raw is List) {
+      return raw.whereType<String>().toSet();
+    }
+    return {};
+  }
+
+  Future<void> saveDismissedDuplicatePairs(Set<String> pairs) async {
+    await _settingsBox.put(_dismissedDuplicatePairsField, pairs.toList());
   }
 
   // Clear all data locally

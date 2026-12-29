@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../../../data/services/web_utils.dart';
 import '../../app_view_model.dart';
+import '../../ranking/views/duplicate_review_view.dart';
 import '../../social/social_view_model.dart';
 import '../../../core/google_logo_icon.dart';
 import '../../../core/theme.dart';
@@ -452,6 +453,56 @@ class _SettingsViewState extends State<SettingsView> {
                                   ),
                                 ),
                               ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 24),
+
+                    // Duplicate Management Card
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(20.0),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                const Icon(Icons.merge_type, color: AppTheme.accentGold, size: 28),
+                                const SizedBox(width: 12),
+                                Text(
+                                  'Hantera dubbletter',
+                                  style: Theme.of(context).textTheme.titleLarge,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              viewModel.duplicateGroups.isEmpty
+                                  ? 'Inga dubbletter hittades automatiskt i ditt bibliotek. Du kan alltid slå ihop valfria drycker manuellt via detaljvyn.'
+                                  : 'Vi hittade ${viewModel.duplicateGroups.length} ${viewModel.duplicateGroups.length == 1 ? "grupp med möjliga dubbletter" : "grupper med möjliga dubbletter"}. Slå ihop dem till ett kort utan att förlora dina provningar.',
+                              style: Theme.of(context).textTheme.bodyMedium,
+                            ),
+                            const SizedBox(height: 16),
+                            ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                minimumSize: const Size.fromHeight(48),
+                              ),
+                              onPressed: () {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (context) => const DuplicateReviewView(),
+                                  ),
+                                );
+                              },
+                              icon: const Icon(Icons.cleaning_services_outlined),
+                              label: Text(
+                                viewModel.duplicateGroups.isEmpty
+                                    ? 'Öppna dubblettgranskning'
+                                    : 'Granska dubbletter (${viewModel.duplicateGroups.length})',
+                              ),
                             ),
                           ],
                         ),

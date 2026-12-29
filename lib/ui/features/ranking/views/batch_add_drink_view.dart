@@ -5,6 +5,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import 'package:ranking_app/data/models/drink_model.dart';
 import 'package:ranking_app/ui/core/theme.dart';
+import '../widgets/duplicate_match_card.dart';
 import '../../app_view_model.dart';
 import '../../social/social_view_model.dart';
 
@@ -25,6 +26,10 @@ class _BatchAddDrinkViewState extends State<BatchAddDrinkView> with SingleTicker
   bool _isSaving = false;
   String _scanStatus = '';
   String _errorMessage = '';
+  List<DrinkModel> _matchedDrinks = [];
+  DrinkModel? _selectedMatch;
+  DuplicateSaveAction _duplicateAction = DuplicateSaveAction.addTasting;
+  bool _updateExistingPhoto = false;
 
   // Scan result controllers
   final _formKey = GlobalKey<FormState>();
@@ -109,6 +114,9 @@ class _BatchAddDrinkViewState extends State<BatchAddDrinkView> with SingleTicker
         }
       });
 
+    _nameController.addListener(_refreshMatches);
+    _brandController.addListener(_refreshMatches);
+
     // Start scanning the first image automatically after the widget builds
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadAndScanCurrent();
@@ -117,6 +125,8 @@ class _BatchAddDrinkViewState extends State<BatchAddDrinkView> with SingleTicker
 
   @override
   void dispose() {
+    _nameController.removeListener(_refreshMatches);
+    _brandController.removeListener(_refreshMatches);
     _animationController.dispose();
     _nameController.dispose();
     _brandController.dispose();
@@ -147,6 +157,10 @@ class _BatchAddDrinkViewState extends State<BatchAddDrinkView> with SingleTicker
       _rating = 5.0;
       _typeController.text = 'Lager';
       _selectedMainCategory = 'Öl';
+      _matchedDrinks = [];
+      _selectedMatch = null;
+      _duplicateAction = DuplicateSaveAction.addTasting;
+      _updateExistingPhoto = false;
     });
 
     try {
@@ -211,6 +225,7 @@ class _BatchAddDrinkViewState extends State<BatchAddDrinkView> with SingleTicker
         _scanStatus = '';
         _hasScanned = true;
       });
+      _refreshMatches();
     } catch (e) {
       setState(() {
         _isScanning = false;
@@ -225,6 +240,35 @@ class _BatchAddDrinkViewState extends State<BatchAddDrinkView> with SingleTicker
     }
   }
 
+  void _refreshMatches() {
+    if (!mounted) return;
+    final viewModel = Provider.of<AppViewModel>(context, listen: false);
+    final matches = viewModel.findMatchingDrinks(
+      _nameController.text,
+      _brandController.text,
+    );
+    final prevId = _selectedMatch?.id;
+    DrinkModel? nextSelected;
+    if (matches.isNotEmpty) {
+      nextSelected = matches.firstWhere(
+        (m) => m.id == prevId,
+        orElse: () => matches.first,
+      );
+    }
+    final shouldUpdatePhoto = nextSelected != null &&
+        nextSelected.cardImageBytes == null &&
+        _currentImageBytes != null;
+
+    setState(() {
+      _matchedDrinks = matches;
+      _selectedMatch = nextSelected;
+      if (prevId != nextSelected?.id) {
+        _duplicateAction = DuplicateSaveAction.addTasting;
+        _updateExistingPhoto = shouldUpdatePhoto;
+      }
+    });
+  }
+
   // Save current drink and progress the wizard
   Future<void> _saveAndNext() async {
     if (_isSaving) return;
@@ -237,30 +281,72 @@ class _BatchAddDrinkViewState extends State<BatchAddDrinkView> with SingleTicker
 
     try {
       final abv = double.tryParse(_abvController.text.replaceAll(',', '.')) ?? 0.0;
-
-      final newDrink = DrinkModel(
-        id: DateTime.now().microsecondsSinceEpoch.toString(),
-        name: _nameController.text.trim(),
-        brand: _brandController.text.trim(),
-        type: _typeController.text.trim(),
-        abv: abv,
-        rating: _rating,
-        comment: _commentController.text.trim(),
-        imageBytes: _currentImageBytes,
-        scannedDescription: _descriptionController.text.trim(),
-        createdAt: DateTime.now(),
-        country: _countryController.text.trim(),
-        mainCategory: _selectedMainCategory,
-      );
-
       final viewModel = Provider.of<AppViewModel>(context, listen: false);
-      await viewModel.addDrink(newDrink);
+      late DrinkModel savedDrink;
+      bool shouldNotifyRating = true;
 
-      try {
-        final socialVm = Provider.of<SocialViewModel>(context, listen: false);
-        await socialVm.notifyFriendsOfRating(newDrink);
-      } catch (socialError) {
-        print('Could not send friend notification for batch upload: $socialError');
+      if (_matchedDrinks.isNotEmpty &&
+          _selectedMatch != null &&
+          _duplicateAction != DuplicateSaveAction.createSeparate) {
+        final target = _selectedMatch!;
+        if (_duplicateAction == DuplicateSaveAction.addTasting) {
+          final entry = TastingEntry(
+            id: DateTime.now().microsecondsSinceEpoch.toString(),
+            rating: _rating,
+            comment: _commentController.text.trim(),
+            createdAt: DateTime.now(),
+          );
+          savedDrink = await viewModel.addTastingToDrink(
+            target.id,
+            entry,
+            newImageBytes: _updateExistingPhoto ? _currentImageBytes : null,
+          );
+        } else {
+          final latest = target.effectiveTastings.first;
+          final replaced = latest.copyWith(
+            rating: _rating,
+            comment: _commentController.text.trim(),
+            createdAt: DateTime.now(),
+          );
+          var updated = target;
+          if (_updateExistingPhoto) {
+            updated = updated.copyWith(
+              imageBytes: _currentImageBytes,
+              thumbnailBytes: null,
+              hasFullImage: true,
+            );
+          }
+          updated = updated.updateTasting(replaced);
+          await viewModel.addDrink(updated);
+          savedDrink = updated;
+          shouldNotifyRating = savedDrink.rating != target.rating;
+        }
+      } else {
+        final newDrink = DrinkModel(
+          id: DateTime.now().microsecondsSinceEpoch.toString(),
+          name: _nameController.text.trim(),
+          brand: _brandController.text.trim(),
+          type: _typeController.text.trim(),
+          abv: abv,
+          rating: _rating,
+          comment: _commentController.text.trim(),
+          imageBytes: _currentImageBytes,
+          scannedDescription: _descriptionController.text.trim(),
+          createdAt: DateTime.now(),
+          country: _countryController.text.trim(),
+          mainCategory: _selectedMainCategory,
+        );
+        await viewModel.addDrink(newDrink);
+        savedDrink = newDrink;
+      }
+
+      if (shouldNotifyRating) {
+        try {
+          final socialVm = Provider.of<SocialViewModel>(context, listen: false);
+          await socialVm.notifyFriendsOfRating(savedDrink);
+        } catch (socialError) {
+          print('Could not send friend notification for batch upload: $socialError');
+        }
       }
 
       _nextStep();
@@ -569,6 +655,33 @@ class _BatchAddDrinkViewState extends State<BatchAddDrinkView> with SingleTicker
                                 ),
                               ),
                               const SizedBox(height: 24),
+
+                              if (_matchedDrinks.isNotEmpty && _selectedMatch != null)
+                                DuplicateMatchCard(
+                                  matches: _matchedDrinks,
+                                  selectedMatch: _selectedMatch!,
+                                  selectedAction: _duplicateAction,
+                                  updatePhoto: _updateExistingPhoto,
+                                  showPhotoToggle: _currentImageBytes != null,
+                                  onSelectMatch: (m) {
+                                    setState(() {
+                                      _selectedMatch = m;
+                                      _updateExistingPhoto =
+                                          m.cardImageBytes == null &&
+                                          _currentImageBytes != null;
+                                    });
+                                  },
+                                  onSelectAction: (action) {
+                                    setState(() {
+                                      _duplicateAction = action;
+                                    });
+                                  },
+                                  onToggleUpdatePhoto: (val) {
+                                    setState(() {
+                                      _updateExistingPhoto = val;
+                                    });
+                                  },
+                                ),
 
                               // Rating Slider card
                               Text(
